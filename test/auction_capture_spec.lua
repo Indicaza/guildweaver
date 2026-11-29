@@ -60,9 +60,21 @@ local function installAuctionHouse(_, options)
     return calls
 end
 
+-- Capture is off until the website turns it on (auction_capture_flag_spec.lua):
+-- these specs run with it on for every house of the test realm.
+local function captureOn(addon)
+    addon.BridgeLoot = {
+        schemaVersion = 1, digest = "capture-on", revision = 1, generatedAt = 1791322000,
+        characters = {}, boe = { floorCopper = 10000, maxAgeSeconds = 259200, markets = {} },
+        auctionCapture = { enabled = true, expiresAt = 1791322000 + 86400,
+            markets = { "game:us:live-realm:alliance", "game:us:live-realm:horde", "game:us:live-realm:neutral" } },
+    }
+end
+
 local function boot(options)
     local env = Env.new()
     local addon = env:load()
+    captureOn(addon)
     local calls = installAuctionHouse(env, options)
     env:login()
     env:advance(3)
@@ -266,6 +278,7 @@ end
 local function classicBoot()
     local env = Env.new()
     local addon = env:load()
+    captureOn(addon)
     local classic = installClassic()
     env:login()
     env:advance(3)

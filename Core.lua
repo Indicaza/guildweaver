@@ -452,6 +452,21 @@ SlashCmdList.GUILDWEAVER = function(message)
         return
     end
 
+    if command == "auction" or command == "ah" then
+        local status = GW.AuctionCapture and GW.AuctionCapture.Status and GW.AuctionCapture.Status()
+        if not status then
+            GW.Print("Auction House capture unavailable.")
+            return
+        end
+        local state = status.capturing and "capturing" or status.enabled and "on (" .. tostring(status.markets) .. " market(s))"
+            or "off (" .. tostring(status.reason) .. ")"
+        GW.Print("Auction House capture: " .. state .. (status.marketKey and (" · this house " .. status.marketKey) or "")
+            .. ". Queued " .. tostring(status.pending) .. "/" .. tostring(GW.AuctionCapture.LIMITS.pendingScans) .. " scans, held "
+            .. tostring(status.held) .. ", dropped " .. tostring(status.dropped.overCap) .. " over the cap and "
+            .. tostring(status.dropped.expired) .. " too old to send. The website turns capture on; it is read at login.")
+        return
+    end
+
     if command == "inventory" then
         local result = GW.InventoryCapture and GW.InventoryCapture.Publish("SLASH_COMMAND")
         local payload = result and result.envelope and result.envelope.payload
@@ -488,7 +503,7 @@ SlashCmdList.GUILDWEAVER = function(message)
         GW.Print("/gw guide opens the Dungeon Guide (bosses, mechanics, loot, rares) on the dungeon you are in or the last one picked.")
         GW.Print("/gw settings opens the settings; /gw minimap shows or hides the minimap button.")
         GW.Print("/gw loot shows the wishlist the website sent and the alert settings. Wishlist items glow purple and valuable Bind-on-Equip items gold in Need/Greed rolls, with a chime. /gw loot test previews an alert; /gw loot wishlist|boe|sound|toast on|off; /gw loot threshold <gold>.")
-        GW.Print("/gw opens Guildweaver. Telemetry capture is automatic at session start, during play, and logout. WoW writes it to disk on /reload and logout, when the bridge syncs it. /gw sync (or /gw capture) forces a checkpoint and a reload to sync now. /gw snapshot captures a diagnostic snapshot. /gw telemetry shows captured telemetry streams. /gw inventory rescans your bags and shows the inventory revision. /gw fishing shows the casts and catches recorded this session. /gw perf shows capture timings and counts (/gw perf reset clears them). /gw version shows the addon version. /gw reset resets the window position.")
+        GW.Print("/gw opens Guildweaver. Telemetry capture is automatic at session start, during play, and logout. WoW writes it to disk on /reload and logout, when the bridge syncs it. /gw sync (or /gw capture) forces a checkpoint and a reload to sync now. /gw snapshot captures a diagnostic snapshot. /gw telemetry shows captured telemetry streams. /gw auction shows whether Auction House capture is on and what is queued. /gw inventory rescans your bags and shows the inventory revision. /gw fishing shows the casts and catches recorded this session. /gw perf shows capture timings and counts (/gw perf reset clears them). /gw version shows the addon version. /gw reset resets the window position.")
         return
     end
 
