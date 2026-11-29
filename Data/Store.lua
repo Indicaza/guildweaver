@@ -883,6 +883,32 @@ function GW.Store.SetTelemetryEvent(streamKey, envelope, precomputedFingerprint)
     return true
 end
 
+-- Takes one outbound record out of the queue (Systems/AuctionCapture.lua
+-- keeps its scans bounded with it) and returns it. The stream count the
+-- pruning relies on stays accurate.
+function GW.Store.TakeTelemetryRecord(streamKey)
+    local outbound = GuildweaverDB.sync.outbound.telemetry
+    local record = outbound[streamKey]
+    if record == nil then
+        return nil
+    end
+    outbound[streamKey] = nil
+    if streamCount then
+        streamCount = math.max(0, streamCount - 1)
+    end
+    return record
+end
+
+-- Puts a record taken earlier back as it was (same revision and
+-- fingerprint), so the bridge sees exactly what was captured.
+function GW.Store.PutTelemetryRecord(streamKey, record)
+    local outbound = GuildweaverDB.sync.outbound.telemetry
+    local existing = outbound[streamKey]
+    outbound[streamKey] = record
+    noteWrite(outbound, existing == nil)
+    pruneTelemetry(outbound)
+end
+
 function GW.Store.GetTelemetryStatus()
     local outbound = GuildweaverDB and GuildweaverDB.sync and GuildweaverDB.sync.outbound and GuildweaverDB.sync.outbound.telemetry or {}
     local streams = {}

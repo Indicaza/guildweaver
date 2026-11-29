@@ -22,6 +22,15 @@ local _, GW = ...
 -- has been quiet for a few seconds or closes. A full scan is read a slice
 -- at a time through the work queue, never in one frame. Seller and bidder
 -- names are never read.
+--
+-- Capture is off until the website turns it on. The switch arrives in the
+-- bridge's loot inbox (GW.BridgeLoot.auctionCapture, read at login): on,
+-- for the markets it names, until it expires. While off, an open auction
+-- house costs nothing: no results are read and nothing is queued. Queued
+-- scans are bounded (LIMITS.pendingScans / pendingItems, oldest dropped
+-- first and counted), and scans an older version queued are moved to
+-- sync.auctionHeld, which the bridge never reads, until capture is on for
+-- their market again. See "Auction House" in README.md.
 GW.AuctionCapture = GW.AuctionCapture or {}
 
 local Globals = _G or {}
@@ -101,6 +110,9 @@ local state = {
     sent = {},       -- variant key -> { fingerprint, at }
     sentCount = 0,
     sequence = 0,
+    capturing = false, -- decided when the auction house opens (collection switch)
+    marketKey = nil,
+    reason = nil,
 }
 Capture.state = state
 
@@ -296,6 +308,255 @@ local function observedWith()
     return { auctionator = loaded("Auctionator"), tsm = loaded("TradeSkillMaster") }
 end
 
+-- Collection switch ------------------------------------------------------------------
+
+local LIMITS = {
+    -- A switch is never trusted for longer than this after the file was made.
+    flagLifetimeSeconds = 7 * 86400,
+    flagMarkets = 16,
+    -- Scans waiting for the bridge (outbox) or held while capture is off.
+    pendingScans = 64,
+    pendingItems = 25000,
+    -- The website refuses observations older than 7 days.
+    scanAgeSeconds = 6 * 86400,
+}
+Capture.LIMITS = LIMITS
+
+local STREAM_PREFIX = "auction_scan:"
+local FACTIONS = { alliance = true, horde = true, neutral = true }
+local REGIONS = { us = true, eu = true, kr = true, tw = true }
+local MARKET_PATTERN = "^game:%l%l:[%l%d%-]+:%l+$"
+
+local function wholeNumber(value, min)
+    return type(value) == "number" and value == math.floor(value) and value >= (min or 0) and value < 2 ^ 53
+end
+
+-- The website's key for an in-game market (marketModel.js clientMarketKey):
+-- "game:<region>:<realm slug>:<faction>". A realm name with non-ASCII
+-- letters gets no key (the website's slug may differ): nothing is captured
+-- rather than captured under a guessed market.
+function Capture.MarketKey(identity, faction)
+    if type(identity) ~= "table" or not FACTIONS[faction] then return nil end
+    local region = type(identity.region) == "string" and string.lower(identity.region) or nil
+    local realm = identity.realm
+    if not REGIONS[region] or type(realm) ~= "string" or realm:find("[\128-\255]") then return nil end
+    realm = string.lower(string.sub(realm:match("^%s*(.-)%s*$"), 1, 80))
+    realm = realm:gsub("[^a-z0-9]+", "-")
+    realm = realm:gsub("^%-", "")
+    realm = realm:gsub("%-$", "")
+    if realm == "" then return nil end
+    return "game:" .. region .. ":" .. realm .. ":" .. faction
+end
+
+-- The switch from one loot inbox, or nil and why. `raw` nil means the file
+-- did not carry one (a bridge that does not pass it on): off.
+function Capture.ValidateFlag(raw, generatedAt)
+    if not wholeNumber(generatedAt, 1) then return nil, "invalid_header" end
+    if raw == nil then return { enabled = false, generatedAt = generatedAt, reason = "not_sent" } end
+    if type(raw) ~= "table" or type(raw.enabled) ~= "boolean" then return nil, "invalid" end
+    if not raw.enabled then return { enabled = false, generatedAt = generatedAt } end
+    if not wholeNumber(raw.expiresAt, 1) or type(raw.markets) ~= "table" then return nil, "invalid" end
+    local markets, count = {}, 0
+    for _, key in ipairs(raw.markets) do
+        if type(key) ~= "string" or #key > 160 or not key:find(MARKET_PATTERN) then return nil, "invalid" end
+        if count < LIMITS.flagMarkets and not markets[key] then
+            markets[key] = true
+            count = count + 1
+        end
+    end
+    return { enabled = true, generatedAt = generatedAt, markets = markets,
+        expiresAt = math.min(raw.expiresAt, generatedAt + LIMITS.flagLifetimeSeconds) }
+end
+
+local function database()
+    local storeApi = GW.Store
+    local db = storeApi and storeApi.GetDatabase and storeApi.GetDatabase()
+    if type(db) ~= "table" or type(db.sync) ~= "table" or type(db.sync.outbound) ~= "table"
+        or type(db.sync.outbound.telemetry) ~= "table" then
+        return nil
+    end
+    return db
+end
+
+-- Reads the switch once per login. A newer loot inbox decides (a malformed
+-- switch in it is off); a missing or older file keeps the saved switch,
+-- which still expires on its own.
+function Capture.LoadFlag()
+    local db = database()
+    if not db then
+        Capture.flag = nil
+        return nil
+    end
+    db.sync.inbound = type(db.sync.inbound) == "table" and db.sync.inbound or {}
+    local inbound = db.sync.inbound
+    local saved = type(inbound.auctionCapture) == "table" and inbound.auctionCapture or nil
+    local file = type(GW.BridgeLoot) == "table" and GW.BridgeLoot or nil
+    if file and file.schemaVersion == 1 and wholeNumber(file.generatedAt, 1)
+        and not (saved and wholeNumber(saved.generatedAt) and file.generatedAt < saved.generatedAt) then
+        local flag, reason = Capture.ValidateFlag(file.auctionCapture, file.generatedAt)
+        inbound.auctionCapture = flag or { enabled = false, generatedAt = file.generatedAt, reason = reason }
+    end
+    Capture.flag = type(inbound.auctionCapture) == "table" and inbound.auctionCapture or nil
+    return Capture.flag
+end
+
+local function flagEnabled()
+    local flag = Capture.flag
+    if type(flag) ~= "table" or flag.enabled ~= true or type(flag.markets) ~= "table" then return false, "not_enabled" end
+    if not wholeNumber(flag.expiresAt) or serverNow() >= flag.expiresAt then return false, "expired" end
+    return true, "enabled"
+end
+
+local function decide(marketKey)
+    local enabled, reason = flagEnabled()
+    if not enabled then return false, reason end
+    if not marketKey then return false, "market_unknown" end
+    if Capture.flag.markets[marketKey] ~= true then return false, "market_not_enabled" end
+    return true, "enabled"
+end
+
+-- Bounded queue ----------------------------------------------------------------------
+-- Scans in the outbox, oldest first, so a cap costs O(1) per write.
+
+local pending = { ready = false, keys = {}, sizes = {}, head = 1, tail = 0, count = 0, items = 0 }
+Capture.pending = pending
+
+local function heldStore(db)
+    db.sync.auctionHeld = type(db.sync.auctionHeld) == "table" and db.sync.auctionHeld or {}
+    local held = db.sync.auctionHeld
+    held.records = type(held.records) == "table" and held.records or {}
+    held.dropped = type(held.dropped) == "table" and held.dropped or {}
+    held.dropped.overCap = tonumber(held.dropped.overCap) or 0
+    held.dropped.expired = tonumber(held.dropped.expired) or 0
+    return held
+end
+
+local function track(key, size)
+    pending.tail = pending.tail + 1
+    pending.keys[pending.tail] = key
+    pending.sizes[pending.tail] = size
+    pending.count = pending.count + 1
+    pending.items = pending.items + size
+end
+
+-- Drops the oldest queued scans until the pending fits. Each one dropped is
+-- counted; normally nothing is (the bridge delivers long before).
+local function enforceCap(db)
+    local held = heldStore(db)
+    local outbound = db.sync.outbound.telemetry
+    while (pending.count > LIMITS.pendingScans or pending.items > LIMITS.pendingItems) and pending.head <= pending.tail do
+        local index = pending.head
+        local key = pending.keys[index]
+        pending.count = pending.count - 1
+        pending.items = pending.items - (pending.sizes[index] or 0)
+        pending.keys[index], pending.sizes[index] = nil, nil
+        pending.head = index + 1
+        if outbound[key] ~= nil then
+            GW.Store.TakeTelemetryRecord(key)
+            held.dropped.overCap = held.dropped.overCap + 1
+            perfCount("auction_scans_dropped")
+        end
+    end
+end
+
+local function recordInfo(record)
+    local envelope = type(record) == "table" and type(record.envelope) == "table" and record.envelope or {}
+    local payload = type(envelope.payload) == "table" and envelope.payload or {}
+    local at = number(payload.observedAt) or number(record and record.updatedAt) or 0
+    local size = type(payload.items) == "table" and #payload.items or 0
+    local faction = type(payload.market) == "table" and payload.market.faction or nil
+    return at, size, Capture.MarketKey({ region = envelope.region, realm = envelope.realm }, faction)
+end
+
+-- Once per login, after SavedVariables load: every queued scan (outbox and
+-- held) is checked against age and the caps, then placed where it belongs:
+-- the outbox when capture is on for its market, else held. One pass over
+-- the outbox keys; nothing per frame.
+function Capture.PrepareQueue()
+    local db = database()
+    if not db then return false end
+    local held = heldStore(db)
+    local outbound = db.sync.outbound.telemetry
+    pending.keys, pending.sizes, pending.head, pending.tail, pending.count, pending.items = {}, {}, 1, 0, 0, 0
+    local entries = {}
+    for key, record in pairs(outbound) do
+        if type(key) == "string" and key:find(STREAM_PREFIX, 1, true) == 1 then
+            local at, size, market = recordInfo(record)
+            table.insert(entries, { key = key, record = record, at = at, size = size, market = market, held = false })
+        end
+    end
+    for key, record in pairs(held.records) do
+        if type(key) == "string" and key:find(STREAM_PREFIX, 1, true) == 1 and outbound[key] == nil then
+            local at, size, market = recordInfo(record)
+            table.insert(entries, { key = key, record = record, at = at, size = size, market = market, held = true })
+        else
+            held.records[key] = nil
+        end
+    end
+    table.sort(entries, function(a, b)
+        if a.at ~= b.at then return a.at > b.at end
+        return a.key > b.key
+    end)
+    local function remove(entry)
+        if entry.held then held.records[entry.key] = nil else GW.Store.TakeTelemetryRecord(entry.key) end
+    end
+    local now = serverNow()
+    local kept, scans, items, full = {}, 0, 0, false
+    -- Newest first: once one scan does not fit, it and everything older go.
+    for _, entry in ipairs(entries) do
+        if now > 0 and now - entry.at > LIMITS.scanAgeSeconds then
+            remove(entry)
+            held.dropped.expired = held.dropped.expired + 1
+        elseif full or scans + 1 > LIMITS.pendingScans or items + entry.size > LIMITS.pendingItems then
+            full = true
+            remove(entry)
+            held.dropped.overCap = held.dropped.overCap + 1
+        else
+            scans, items = scans + 1, items + entry.size
+            table.insert(kept, entry)
+        end
+    end
+    for index = #kept, 1, -1 do
+        local entry = kept[index]
+        local deliver = decide(entry.market)
+        if deliver then
+            if entry.held then
+                held.records[entry.key] = nil
+                GW.Store.PutTelemetryRecord(entry.key, entry.record)
+            end
+            track(entry.key, entry.size)
+        elseif not entry.held then
+            GW.Store.TakeTelemetryRecord(entry.key)
+            held.records[entry.key] = entry.record
+        end
+    end
+    pending.ready = true
+    return true
+end
+
+function Capture.OnLogin()
+    Capture.LoadFlag()
+    Capture.PrepareQueue()
+end
+
+-- What /gw auction prints, and what the specs check.
+function Capture.Status()
+    local enabled, reason = flagEnabled()
+    local db = database()
+    local held = db and heldStore(db) or { records = {}, dropped = { overCap = 0, expired = 0 } }
+    local heldCount = 0
+    for _ in pairs(held.records) do heldCount = heldCount + 1 end
+    local flag = type(Capture.flag) == "table" and Capture.flag or {}
+    local markets = 0
+    for _ in pairs(type(flag.markets) == "table" and flag.markets or {}) do markets = markets + 1 end
+    return {
+        enabled = enabled, capturing = state.capturing == true, reason = state.reason or reason,
+        expiresAt = flag.expiresAt, markets = markets, marketKey = state.marketKey,
+        pending = pending.count, pendingItems = pending.items, held = heldCount,
+        dropped = { overCap = held.dropped.overCap, expired = held.dropped.expired },
+    }
+end
+
 -- Writes collected items as auction_scan events (chunks of MAX_ITEMS).
 -- Items unchanged since they were last sent (within REPEAT_SECONDS) are
 -- left out, so reopening the same search records nothing new.
@@ -304,6 +565,7 @@ local function writeScan(items, queryKind, coverage)
     if not identity or not state.market or #items == 0 then
         return 0
     end
+    if not pending.ready then Capture.PrepareQueue() end
     local now = serverNow()
     state.sequence = state.sequence + 1
     local scanBase = string.format("ah-%x-%x-%d", now, math.random(0, 2147483647), state.sequence)
@@ -329,10 +591,14 @@ local function writeScan(items, queryKind, coverage)
             capturedAt = now, characterId = identity.characterId, realm = identity.realm,
             region = identity.region, gameBuild = identity.gameBuild,
         })
-        if envelope and GW.Store.SetTelemetryEvent("auction_scan:" .. tostring(identity.characterId) .. ":" .. scanId, envelope) then
+        local streamKey = STREAM_PREFIX .. tostring(identity.characterId) .. ":" .. scanId
+        if envelope and GW.Store.SetTelemetryEvent(streamKey, envelope) then
             written = written + 1
+            track(streamKey, #slice)
         end
     end
+    local db = database()
+    if db then enforceCap(db) end
     perfCount("auction_scan_events", written)
     return written
 end
@@ -507,6 +773,7 @@ Capture.legacy = legacy
 local function hookQueries()
     if legacy.hooked or type(Globals.hooksecurefunc) ~= "function" or type(Globals.QueryAuctionItems) ~= "function" then return end
     legacy.hooked = pcall(Globals.hooksecurefunc, "QueryAuctionItems", function(text, minLevel, maxLevel, page, usable, rarity, getAll, exactMatch)
+        if not state.capturing then return end
         legacy.query = {
             signature = table.concat({ tostring(scalar(text) or ""), tostring(number(minLevel) or ""), tostring(number(maxLevel) or ""),
                 usable and "1" or "0", tostring(number(rarity) or ""), exactMatch and "1" or "0" }, "|"),
@@ -642,7 +909,10 @@ local handlers = {
     AUCTION_HOUSE_SHOW = function()
         state.open = true
         state.market = readMarket()
-        hookQueries()
+        local identity = state.market and snapshotIdentity() or nil
+        state.marketKey = identity and Capture.MarketKey(identity, state.market.faction) or nil
+        state.capturing, state.reason = decide(state.marketKey)
+        if state.capturing then hookQueries() end
     end,
     AUCTION_HOUSE_CLOSED = function()
         state.open = false
@@ -660,6 +930,11 @@ function Capture.HandleEvent(event, ...)
     local handler = handlers[event]
     if not handler then return end
     if event ~= "AUCTION_HOUSE_SHOW" and not state.open then return end
+    -- Capture off (or not for this market): nothing is read at all.
+    if event ~= "AUCTION_HOUSE_SHOW" and not state.capturing then
+        if event == "AUCTION_HOUSE_CLOSED" then state.open = false end
+        return
+    end
     if event ~= "AUCTION_HOUSE_SHOW" and event ~= "AUCTION_HOUSE_CLOSED" and not state.market then return end
     local perf = GW.Perf
     local started = perf and perf.Begin and perf.Begin() or nil
@@ -680,7 +955,15 @@ function Capture:Initialize()
         end
     end
     self.supportedEvents = registered
-    frame:SetScript("OnEvent", function(_, event, ...) Capture.HandleEvent(event, ...) end)
+    -- SavedVariables and the loot inbox are loaded by PLAYER_LOGIN.
+    pcall(frame.RegisterEvent, frame, "PLAYER_LOGIN")
+    frame:SetScript("OnEvent", function(_, event, ...)
+        if event == "PLAYER_LOGIN" then
+            pcall(Capture.OnLogin)
+            return
+        end
+        Capture.HandleEvent(event, ...)
+    end)
     self.frame = frame
     hookQueries()
 end
