@@ -23,7 +23,8 @@ local function cleanText(value)
 
     local text = value:gsub("Player%-%d+%-%x+", "Player-REDACTED")
     if #text > MAX_TOOLTIP_TEXT then
-        text = text:sub(1, MAX_TOOLTIP_TEXT)
+        local truncate = GW.ItemTelemetry and GW.ItemTelemetry.TruncateText
+        text = truncate and truncate(text, MAX_TOOLTIP_TEXT) or text:sub(1, MAX_TOOLTIP_TEXT)
     end
     return text ~= "" and text or nil
 end

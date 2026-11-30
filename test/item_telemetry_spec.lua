@@ -210,6 +210,64 @@ equal(lootTooltip.method, "SetLootItem", "loot rendered method")
 equal(lootTooltip.complete, true, "loot tooltip complete")
 equal(lootTooltip.lines[4].left, "120 Armor", "loot tooltip keeps full lines")
 
+-- Rows other addons add to the scanner (BagBrother's, as captured on a
+-- Catacomb Cloak) are not part of the item; the game's own markup is.
+local golemSkull = rendered
+local coins = "Sell Price: 2|TInterface\\MoneyFrame\\UI-SilverIcon:0:0:2:0|t 88|TInterface\\MoneyFrame\\UI-CopperIcon:0:0:2:0|t"
+rendered = {
+    { left = "Catacomb Cloak" },
+    { left = "Back" },
+    { left = "Equip: +3 Attack Power." },
+    { left = "|cff00ff00<Made by Rook Smith>|r" },
+    { left = "Costs", right = "5|TInterface\\MoneyFrame\\UI-GoldIcon:0:0:2:0|t" },
+    { left = coins },
+    false,
+    { left = "|nTotal: |cffffffff6|r" },
+    { left = "|A:raceicon-nightelf-male:16:16:0:0|a |cffc69b6dRook Smith|r",
+        right = "|cffc69b6d1|Tinterface/addons/bagbrother/art/garrison_building_salvageyard:12:12:6:0|t|r" },
+    { left = "|TInterface\\Glues\\Races:16:16|t |cffc69b6dRook Two|r",
+        right = "|cffc69b6d5|r|cffc0c0c0=3|T130716:12:12:6:0|t +2|T133633:12:12:6:0|t|r" },
+}
+local cloak = addon.ItemTelemetry.BaseDefinition(item.itemId).tooltip
+equal(#cloak.lines, 6, "addon rows, their total and gap are dropped")
+equal(cloak.lines[4].left, "|cff00ff00<Made by Rook Smith>|r", "the maker's line is the game's")
+equal(cloak.lines[5].right, "5|TInterface\\MoneyFrame\\UI-GoldIcon:0:0:2:0|t", "a price on the right is the game's")
+equal(cloak.lines[6].left, coins, "sell price coins kept")
+
+-- Text is never cut inside an escape sequence or a UTF-8 character.
+local cut = addon.ItemTelemetry.TruncateText
+equal(cut("Price 2|TInterface/Icons/x:0|t", 14), "Price 2", "texture is not cut")
+equal(cut("Bonus |cff00ff00on|r", 10), "Bonus ", "color code is not cut")
+equal(cut("See |Hitem:1|h[Cloak]|h now", 18), "See ", "link is not cut")
+equal(cut("a|TX|t tail", 8), "a|TX|t t", "a whole sequence is kept")
+equal(cut("ab\195\169", 3), "ab", "a character is not cut")
+
+-- Where the client has ProcessLines, anything added after it is left out,
+-- whatever it looks like.
+local guarded = { version = "test" }
+assert(loadfile("Data/Store.lua"))("Guildweaver", guarded)
+scanner.ProcessLines = function()
+    rendered = { { left = "Catacomb Cloak" }, { left = "15 Armor" } }
+end
+scanner.SetHyperlink = function(self)
+    self:ProcessLines()
+    table.insert(rendered, { left = "Some addon's note" })
+end
+rawset(_G, "hooksecurefunc", function(object, method, after)
+    local original = object[method]
+    object[method] = function(...)
+        original(...)
+        after(...)
+    end
+end)
+assert(loadfile("Data/ItemTelemetry.lua"))("Guildweaver", guarded)
+local native = guarded.ItemTelemetry.BaseDefinition(item.itemId).tooltip
+equal(#native.lines, 2, "only the game's own lines are kept")
+equal(native.lines[2].left, "15 Armor", "the last game line is kept")
+scanner.ProcessLines = nil
+scanner.SetHyperlink = function() scannerMethod = "SetHyperlink" end
+rendered = golemSkull
+
 -- Items the client has not cached yet: GetItemInfo returns nothing, but the
 -- icon still comes from the instant (static) item data.
 GetItemInfo = function() return nil end

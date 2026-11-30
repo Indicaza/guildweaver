@@ -13,15 +13,52 @@ local function perfCount(name)
     end
 end
 
+-- Cuts text to a byte limit without leaving half of a UTF-8 character or of
+-- a WoW escape sequence (|cAARRGGBB, |Tpath|t, |Aatlas|a, |Hlink|h[text]|h)
+-- at the end: shown later, half a sequence is raw text.
+local CLOSERS = { T = "|t", A = "|a" }
+
+local function truncateText(text, limit)
+    if #text <= limit then
+        return text
+    end
+    local cut = limit
+    while cut > 0 and (text:byte(cut + 1) or 0) >= 128 and (text:byte(cut + 1) or 0) < 192 do
+        cut = cut - 1
+    end
+
+    local position = 1
+    while true do
+        local start = text:find("|", position, true)
+        if not start or start > cut then
+            return text:sub(1, cut)
+        end
+        local kind = text:sub(start + 1, start + 1)
+        local finish = start + 1
+        if kind == "c" or kind == "C" then
+            finish = start + 9
+        elseif CLOSERS[kind] then
+            local _, closed = text:find(CLOSERS[kind], start + 2, true)
+            finish = closed or #text
+        elseif kind == "H" then
+            local _, opened = text:find("|h", start + 2, true)
+            local _, closed = text:find("|h", (opened or #text) + 1, true)
+            finish = closed or #text
+        end
+        if finish > cut then
+            return text:sub(1, start - 1)
+        end
+        position = finish + 1
+    end
+end
+
 local function cleanText(value)
     if type(value) ~= "string" then
         return nil
     end
 
     local text = value:gsub("Player%-%d+%-%x+", "Player-REDACTED")
-    if #text > MAX_TOOLTIP_TEXT then
-        text = text:sub(1, MAX_TOOLTIP_TEXT)
-    end
+    text = truncateText(text, MAX_TOOLTIP_TEXT)
     return text ~= "" and text or nil
 end
 
@@ -79,6 +116,54 @@ local function normalizeTooltipLine(line)
     }
 end
 
+-- Other addons add rows to every item tooltip, this file's hidden scanner
+-- included (BagBrother/Bagnon lists which of the player's characters hold the
+-- item). They describe the player, not the item. These checks recognise such
+-- rows by their markup, in any language; nativeLineCount below is the first
+-- line of defence. The website applies the same rules to older captures.
+local function plainColors(text)
+    return ((text or ""):gsub("|[cC]%x%x%x%x%x%x%x%x", ""):gsub("|[rR]", ""))
+end
+
+local function isAddonRow(left, right)
+    left = plainColors(left):lower():gsub("\\", "/")
+    right = plainColors(right):lower():gsub("\\", "/")
+    if left:find("|tinterface/+addons/") or right:find("|tinterface/+addons/") then
+        return true
+    end
+    if left:find("^|a:raceicon") or left:find("^|a:questlog%-questtypeicon%-account") then
+        return true
+    end
+    -- "3|T<bag icon>|t" and "5=3|T<bag icon>|t +2|T...": counts by place. A
+    -- number before a coin is money, which the game does draw.
+    return right:find("^%d+=") ~= nil
+        or (right:find("^%d+|t") ~= nil and not right:find("^%d+|tinterface/+moneyframe/"))
+end
+
+-- "|nTotal: 195" above those rows, whatever the word is.
+local function isAddonTotal(line)
+    return line ~= nil and not line.right and plainColors(line.left):find("^|n[^|]*:%s*%d+$") ~= nil
+end
+
+local function withoutAddonRows(lines)
+    local result = {}
+    local removed = false
+    for _, line in ipairs(lines) do
+        if isAddonRow(line.left, line.right) then
+            if isAddonTotal(result[#result]) then
+                table.remove(result)
+            end
+            removed = true
+        else
+            table.insert(result, line)
+        end
+    end
+    while removed and result[#result] and result[#result].blank do
+        table.remove(result)
+    end
+    return result
+end
+
 -- Structured tooltip APIs are useful as a compatibility fallback, but Forever
 -- can return a syntactically valid subset of the tooltip. Never call this
 -- authoritative: the rendered GameTooltip scanner below is the source of truth.
@@ -104,6 +189,7 @@ local function collectModernTooltip(method, ...)
             table.insert(lines, normalized)
         end
     end
+    lines = withoutAddonRows(lines)
 
     return #lines > 0 and {
         source = "C_TooltipInfo",
@@ -111,6 +197,27 @@ local function collectModernTooltip(method, ...)
         complete = false,
         lines = lines,
     } or nil
+end
+
+-- How many lines the game itself drew in the current scan. The client fills
+-- a tooltip with ProcessLines and only then runs other addons' post calls, so
+-- the count taken right after ProcessLines ends where their rows begin. It
+-- stays nil on a client without ProcessLines, where withoutAddonRows is all
+-- there is.
+local nativeLineCount = nil
+
+local function watchNativeLines(frame)
+    local hook = Globals.hooksecurefunc
+    if type(hook) ~= "function" or type(frame.ProcessLines) ~= "function" then
+        return
+    end
+    pcall(hook, frame, "ProcessLines", function(self)
+        if nativeLineCount == nil then
+            local ok, count = pcall(self.NumLines, self)
+            count = ok and tonumber(count) or 0
+            nativeLineCount = count > 0 and count or nil
+        end
+    end)
 end
 
 local function scannerFrame()
@@ -131,6 +238,7 @@ local function scannerFrame()
     end
 
     tooltipScanner = frame
+    watchNativeLines(frame)
     return tooltipScanner
 end
 
@@ -172,6 +280,7 @@ local function collectLegacyTooltip(method, ...)
         pcall(frame.ClearLines, frame)
     end
 
+    nativeLineCount = nil
     local ok = pcall(frame[method], frame, ...)
     if not ok then
         return nil
@@ -184,7 +293,7 @@ local function collectLegacyTooltip(method, ...)
 
     local lines = {}
     local textLines = 0
-    local count = math.min(tonumber(lineCount) or 0, MAX_TOOLTIP_LINES)
+    local count = math.min(tonumber(lineCount) or 0, nativeLineCount or math.huge, MAX_TOOLTIP_LINES)
     for index = 1, count do
         local leftField = Globals["GuildweaverItemScanTooltipTextLeft" .. index]
         local rightField = Globals["GuildweaverItemScanTooltipTextRight" .. index]
@@ -208,6 +317,10 @@ local function collectLegacyTooltip(method, ...)
     end
 
     if textLines == 0 then
+        return nil
+    end
+    lines = withoutAddonRows(lines)
+    if #lines == 0 then
         return nil
     end
 
@@ -543,6 +656,7 @@ GW.ItemTelemetry = GW.ItemTelemetry or {}
 GW.ItemTelemetry.EnrichEquipmentItem = enrichEquipmentItem
 GW.ItemTelemetry.InvalidateEquipmentCache = invalidateEquipmentCache
 GW.ItemTelemetry.Describe = describeItem
+GW.ItemTelemetry.TruncateText = truncateText
 GW.ItemTelemetry.ClearDescriptionCache = function()
     descriptions = {}
     descriptionCount = 0
