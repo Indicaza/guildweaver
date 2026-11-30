@@ -385,9 +385,10 @@ function GW.Store.StepFingerprint(state, maxPieces)
     return false
 end
 
--- Keeps the outbound telemetry bounded. One-off events (session
--- checkpoints, corpse loot) go first, oldest first; a character's state
--- streams are only pruned when nothing else is left.
+-- Keeps the outbound telemetry bounded, oldest first within each group:
+-- bulk events go first, so busy combat or fishing never pushes out gathers
+-- that have not synced; then other events; a character's state streams are
+-- only pruned when nothing else is left.
 --
 -- Pruning runs in batches: once the queue passes its limit, it is sorted
 -- once and cut back to PRUNE_TARGET, leaving room for PRUNE_BATCH more
@@ -397,9 +398,15 @@ local PRUNE_BATCH = 512
 local PRUNE_TARGET = MAX_TELEMETRY_STREAMS - PRUNE_BATCH
 local streamCount = nil
 
+local BULK_EVENT_TYPES = { mob_loot = true, gathering_attempt = true }
+
 local function recordRank(record)
     local timestamp = tonumber(record and record.updatedAt) or 0
-    return (record and record.kind == "event" and 0 or 1e12) + timestamp
+    if not record or record.kind ~= "event" then
+        return 2e12 + timestamp
+    end
+    local eventType = type(record.envelope) == "table" and record.envelope.eventType or nil
+    return (BULK_EVENT_TYPES[eventType] and 0 or 1e12) + timestamp
 end
 
 local function countStreams(outbound)
