@@ -249,6 +249,7 @@ assert(loadfile("Data/Store.lua"))("Guildweaver", guarded)
 scanner.ProcessLines = function()
     rendered = { { left = "Catacomb Cloak" }, { left = "15 Armor" } }
 end
+local setHyperlink = scanner.SetHyperlink
 scanner.SetHyperlink = function(self)
     self:ProcessLines()
     table.insert(rendered, { left = "Some addon's note" })
@@ -265,7 +266,7 @@ local native = guarded.ItemTelemetry.BaseDefinition(item.itemId).tooltip
 equal(#native.lines, 2, "only the game's own lines are kept")
 equal(native.lines[2].left, "15 Armor", "the last game line is kept")
 scanner.ProcessLines = nil
-scanner.SetHyperlink = function() scannerMethod = "SetHyperlink" end
+scanner.SetHyperlink = setHyperlink
 rendered = golemSkull
 
 -- Items the client has not cached yet: GetItemInfo returns nothing, but the
