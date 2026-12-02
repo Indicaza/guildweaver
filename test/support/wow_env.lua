@@ -330,7 +330,9 @@ function Env:newTooltip(name)
     local function itemLines(link, extra)
         local item = env:itemFromLink(link)
         if not item or env.uncached[item.itemId] then
-            return {}
+            -- Real clients either draw nothing or a "Retrieving item
+            -- information" placeholder until the item's data arrives.
+            return env.retrievingPlaceholder and { "Retrieving item information" } or {}
         end
         local result = { item.name }
         for _, line in ipairs(extra or {}) do
@@ -596,6 +598,9 @@ function Env.install(env)
         return item.name, itemLink(itemId, item.name, item.quality), item.quality, 20, 10, item.class, "Misc",
             20, item.equipLocation, item.icon, 5, 7, 7, 0, 0, nil, item.class == "Trade Goods"
     end)
+    G.RETRIEVING_ITEM_INFO = "Retrieving item information"
+    G.C_Item = G.C_Item or {}
+    G.C_Item.RequestLoadItemDataByID = env:api("RequestLoadItemDataByID", function() end)
     api("GetItemInfoInstant", function(itemId) local item = env.items[tonumber(itemId)]; return itemId, nil, nil, nil, item and item.icon end)
     api("GetItemStats", function() return {} end)
     api("GetItemSpell", function() return nil end)

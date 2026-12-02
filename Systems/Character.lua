@@ -602,6 +602,10 @@ local function collectGuild()
     }
 end
 
+-- Set by GW.Character:Initialize: schedules bounded re-reads of equipment
+-- whose item data the client had not loaded yet.
+local afterCapture = nil
+
 -- Raw (pre-normalization) talents and equipment from the last capture, in
 -- memory only. A scoped capture recollects only the sections whose inputs
 -- changed and reuses these for the rest; the normalizers never modify them.
@@ -697,6 +701,9 @@ function GW.Character.Capture(reason, recipeOverride, scope)
     }
 
     GW.Store.SetCharacterSnapshot(key, snapshot)
+    if afterCapture then
+        pcall(afterCapture)
+    end
     return snapshot
 end
 
@@ -832,6 +839,14 @@ end
 
 local CHARACTER_CAPTURE_DEBOUNCE_SECONDS = 0.5
 
+-- Equipped items the client had not cached when equipment was read (login,
+-- a fresh character, a cleared cache) are read again when their data
+-- arrives. Clients that never send the event get a few spaced retries; no
+-- tooltip is ever polled.
+local ITEM_INFO_RETRY_SECONDS = 5
+local MAX_ITEM_INFO_RETRIES = 3
+local ITEM_INFO_SCOPE = { equipment = true, durabilityOnly = true }
+
 -- Which sections each event can change (see GW.Character.Capture). Events
 -- not listed here are full reconciliations.
 local EVENT_SCOPES = {
@@ -848,6 +863,11 @@ local EVENT_SCOPES = {
     GUILD_ROSTER_UPDATE = {},
     SKILL_LINES_CHANGED = {},
     PLAYER_ENTERING_WORLD = {},
+    -- Only items still awaiting data are rendered again: every complete
+    -- slot keeps its cached tooltip.
+    GET_ITEM_INFO_RECEIVED = ITEM_INFO_SCOPE,
+    ITEM_DATA_LOAD_RESULT = ITEM_INFO_SCOPE,
+    ITEM_INFO_RETRY = ITEM_INFO_SCOPE,
 }
 
 local function mergeScope(current, addition, first)
@@ -912,6 +932,8 @@ function GW.Character:Initialize()
         "ACTIVE_TALENT_GROUP_CHANGED",
         "TRAIT_CONFIG_UPDATED",
         "PLAYER_REGEN_ENABLED",
+        "GET_ITEM_INFO_RECEIVED",
+        "ITEM_DATA_LOAD_RESULT",
     }
     local professionEvents = {
         "TRADE_SKILL_SHOW",
@@ -968,7 +990,50 @@ function GW.Character:Initialize()
         C_Timer.After(CHARACTER_CAPTURE_DEBOUNCE_SECONDS, runCapture)
     end
 
+    local itemInfoRetries = 0
+    local itemInfoRetryScheduled = false
+    local function equipmentAwaits(itemId)
+        local items = GW.ItemTelemetry
+        if type(items) ~= "table" then
+            return false
+        end
+        if itemId == nil then
+            return type(items.HasPendingEquipment) == "function" and items.HasPendingEquipment() == true
+        end
+        return type(items.EquipmentAwaitsItem) == "function" and items.EquipmentAwaitsItem(itemId) == true
+    end
+
+    -- After every capture (startup, events, retries): while an equipped item
+    -- still lacks data, try again a bounded number of times.
+    afterCapture = function()
+        if not equipmentAwaits(nil) then
+            itemInfoRetries = 0
+            return
+        end
+        if itemInfoRetryScheduled or itemInfoRetries >= MAX_ITEM_INFO_RETRIES then
+            return
+        end
+        itemInfoRetries = itemInfoRetries + 1
+        itemInfoRetryScheduled = true
+        C_Timer.After(ITEM_INFO_RETRY_SECONDS, function()
+            itemInfoRetryScheduled = false
+            if equipmentAwaits(nil) then
+                request("ITEM_INFO_RETRY", EVENT_SCOPES.ITEM_INFO_RETRY)
+            end
+        end)
+    end
+
     frame:SetScript("OnEvent", function(_, event, unit, reloading)
+        if event == "GET_ITEM_INFO_RECEIVED" or event == "ITEM_DATA_LOAD_RESULT" then
+            -- Fires for every item the client loads anywhere; only an
+            -- equipped item that was still waiting for its data matters.
+            -- (unit is the item id, reloading the success flag.)
+            if reloading ~= false and equipmentAwaits(tonumber(unit)) then
+                request(event, EVENT_SCOPES[event])
+            end
+            return
+        end
+
         if event == "PLAYER_SPECIALIZATION_CHANGED" and unit and unit ~= "player" then
             return
         end

@@ -99,6 +99,37 @@ NAMES[vancleef] = "Edwin VanCleef"
 units.boss1 = vancleef; creatureIds.boss1 = 639; event("INSTANCE_ENCOUNTER_ENGAGE_UNIT")
 equal(Capture.CreatureIdentity(vancleef, 639).name, "Edwin VanCleef", "boss frame sighting")
 
+-- A creature the player never targeted, moused over or saw a nameplate for
+-- (a party member's kill, AoE, auto-loot) is named by the combat log as it
+-- dies, so looting it needs no hover.
+local clog = {}
+_G.CombatLogGetCurrentEventInfo = function() return unpack(clog) end
+local function combatLog(subevent, guid, name)
+    clog = { now, subevent, false, "Player-1-0001", "Rook", 0x511, 0, guid, name, 0xa48, 0 }
+    event("COMBAT_LOG_EVENT_UNFILTERED")
+end
+equal(registered.COMBAT_LOG_EVENT_UNFILTERED, true, "combat log observed")
+units = {}
+local unseen = guidOf(1727, "000020")
+combatLog("SWING_DAMAGE", unseen, "Defias Miner")
+equal(Capture.CreatureIdentity(unseen, 1727).name, nil, "damage alone does not name")
+combatLog("UNIT_DIED", unseen, "Defias Miner")
+local identity = Capture.CreatureIdentity(unseen, 1727)
+equal(identity.name, "Defias Miner", "named by its death in the combat log")
+equal(identity.nameSource, "unit", "the very creature")
+local partyKill = guidOf(1728, "000021")
+combatLog("PARTY_KILL", partyKill, "Defias Taskmaster")
+equal(Capture.CreatureIdentity(partyKill, 1728).name, "Defias Taskmaster", "party kill names the creature")
+-- Players, pets and malformed entries are ignored.
+combatLog("UNIT_DIED", "Player-1-0002", "Someone")
+equal(Capture.CreatureIdentity("Player-1-0002").name, nil, "players ignored")
+combatLog("UNIT_DIED", guidOf(1730, "000022"), nil)
+equal(Capture.CreatureIdentity(guidOf(1730, "000022"), 1730).name, nil, "nameless entry ignored")
+-- A unit sighting already known keeps its classification.
+units.target = smite; creatureIds.target = 646; event("PLAYER_TARGET_CHANGED")
+combatLog("UNIT_DIED", smite, "Mr. Smite")
+equal(Capture.CreatureIdentity(smite, 646).classification, "elite", "unit classification kept")
+
 -- The cache stays bounded and keeps the most recent sightings.
 Capture.ResetCreatureCache()
 for spawn = 1, 1000 do

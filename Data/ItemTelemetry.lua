@@ -164,6 +164,31 @@ local function withoutAddonRows(lines)
     return result
 end
 
+-- What the client draws while it still waits for the server to send an
+-- item's data. A tooltip showing it describes nothing yet, and must not be
+-- kept, cached or published as the item's text.
+local RETRIEVING_FALLBACK = "retrieving item information"
+
+local function isRetrievingLine(text)
+    if type(text) ~= "string" then
+        return false
+    end
+    local placeholder = Globals.RETRIEVING_ITEM_INFO
+    if type(placeholder) == "string" and placeholder ~= "" and text == placeholder then
+        return true
+    end
+    return text:lower():find(RETRIEVING_FALLBACK, 1, true) ~= nil
+end
+
+local function awaitsItemData(lines)
+    for _, line in ipairs(lines) do
+        if isRetrievingLine(line.left) or isRetrievingLine(line.right) then
+            return true
+        end
+    end
+    return false
+end
+
 -- Structured tooltip APIs are useful as a compatibility fallback, but Forever
 -- can return a syntactically valid subset of the tooltip. Never call this
 -- authoritative: the rendered GameTooltip scanner below is the source of truth.
@@ -188,6 +213,9 @@ local function collectModernTooltip(method, ...)
         if normalized then
             table.insert(lines, normalized)
         end
+    end
+    if awaitsItemData(lines) then
+        return nil
     end
     lines = withoutAddonRows(lines)
 
@@ -317,6 +345,10 @@ local function collectLegacyTooltip(method, ...)
     end
 
     if textLines == 0 then
+        return nil
+    end
+    if awaitsItemData(lines) then
+        perfCount("tooltip_item_pending")
         return nil
     end
     lines = withoutAddonRows(lines)
@@ -507,6 +539,48 @@ local function equipmentSignature(item, itemLink)
     }, "\031")
 end
 
+local function isFullTooltip(tooltip)
+    return type(tooltip) == "table"
+        and tooltip.complete == true
+        and tooltip.rendered == true
+        and tooltip.source == "GameTooltip"
+        and type(tooltip.lines) == "table"
+        and #tooltip.lines > 0
+end
+
+-- Equipped items whose description the client could not complete yet (its
+-- item cache was cold: no name, or no rendered tooltip), by item id. The
+-- character capture reads equipment again when their data arrives
+-- (GET_ITEM_INFO_RECEIVED / ITEM_DATA_LOAD_RESULT), so the player never has
+-- to hover an item for it to be described. Rebuilt on every enrichment pass.
+local pendingEquipment = {}
+local requestedItemData = {}
+
+local function requestItemData(itemId)
+    if not itemId or requestedItemData[itemId] then
+        return
+    end
+    requestedItemData[itemId] = true
+    local itemApi = Globals.C_Item
+    if type(itemApi) == "table" and type(itemApi.RequestLoadItemDataByID) == "function" then
+        pcall(itemApi.RequestLoadItemDataByID, itemId)
+    end
+end
+
+local function notePendingEquipment(item)
+    local itemId = tonumber(item.itemId) or tonumber(type(item.itemLink) == "string" and item.itemLink:match("item:(%d+)") or nil)
+    if not itemId then
+        return
+    end
+    if item.name and isFullTooltip(item.tooltip) then
+        pendingEquipment[itemId] = nil
+        requestedItemData[itemId] = nil
+        return
+    end
+    pendingEquipment[itemId] = true
+    requestItemData(itemId)
+end
+
 local function enrichEquipmentItem(item)
     if type(item) ~= "table" then
         return
@@ -532,7 +606,10 @@ local function enrichEquipmentItem(item)
 
     local tooltip = collectEquipmentTooltip(item.slotId, itemLink)
     item.tooltip = tooltip or item.tooltip
-    if tooltip then
+    -- Only a complete render is reused: a partial one (cold item cache) is
+    -- rendered again on the next read instead of being kept until the slot
+    -- changes.
+    if isFullTooltip(tooltip) and item.name then
         equipmentTooltips[slotKey] = { signature = signature, tooltip = tooltip }
     else
         equipmentTooltips[slotKey] = nil
@@ -644,8 +721,12 @@ local originalSetCharacterSnapshot = GW.Store.SetCharacterSnapshot
 
 function GW.Store.SetCharacterSnapshot(characterKey, snapshot)
     if type(snapshot) == "table" and type(snapshot.equipment) == "table" then
+        pendingEquipment = {}
         for _, item in ipairs(snapshot.equipment) do
             enrichEquipmentItem(item)
+            if type(item) == "table" then
+                notePendingEquipment(item)
+            end
         end
     end
 
@@ -661,13 +742,17 @@ GW.ItemTelemetry.ClearDescriptionCache = function()
     descriptions = {}
     descriptionCount = 0
 end
-GW.ItemTelemetry.IsFullTooltip = function(tooltip)
-    return type(tooltip) == "table"
-        and tooltip.complete == true
-        and tooltip.rendered == true
-        and tooltip.source == "GameTooltip"
-        and type(tooltip.lines) == "table"
-        and #tooltip.lines > 0
+GW.ItemTelemetry.IsFullTooltip = isFullTooltip
+GW.ItemTelemetry.IsRetrievingText = isRetrievingLine
+
+-- Whether an equipped item is still waiting for the client's item data.
+function GW.ItemTelemetry.EquipmentAwaitsItem(itemId)
+    itemId = tonumber(itemId)
+    return itemId ~= nil and pendingEquipment[itemId] == true
+end
+
+function GW.ItemTelemetry.HasPendingEquipment()
+    return next(pendingEquipment) ~= nil
 end
 
 function GW.ItemTelemetry.BagItemTooltip(bagId, slot, itemLink)
