@@ -21,6 +21,12 @@ local EQUIPMENT_SLOTS = {
     "Trinket1Slot",
     "MainHandSlot",
     "SecondaryHandSlot",
+    -- Classic-era clients (Forever) have a ranged slot (18) for bows, guns,
+    -- crossbows, wands, thrown weapons and relics (idols, librams, totems),
+    -- and an ammo slot (0). A client without one rejects its name, and the
+    -- slot is skipped.
+    "RangedSlot",
+    "AmmoSlot",
 }
 
 local PROFESSION_KINDS = {
@@ -540,7 +546,7 @@ local function collectEquipment()
     local equipment = {}
 
     for _, slotName in ipairs(EQUIPMENT_SLOTS) do
-        local slotId = GetInventorySlotInfo(slotName)
+        local slotId = tonumber(safeCall(GetInventorySlotInfo, slotName))
         local itemLink = slotId and GetInventoryItemLink("player", slotId) or nil
 
         if itemLink then

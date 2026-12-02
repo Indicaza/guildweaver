@@ -566,7 +566,7 @@ function Env.install(env)
         HeadSlot = 1, NeckSlot = 2, ShoulderSlot = 3, BackSlot = 15, ChestSlot = 5, ShirtSlot = 4,
         TabardSlot = 19, WristSlot = 9, HandsSlot = 10, WaistSlot = 6, LegsSlot = 7, FeetSlot = 8,
         Finger0Slot = 11, Finger1Slot = 12, Trinket0Slot = 13, Trinket1Slot = 14,
-        MainHandSlot = 16, SecondaryHandSlot = 17,
+        MainHandSlot = 16, SecondaryHandSlot = 17, RangedSlot = 18, AmmoSlot = 0,
     }
     api("GetInventorySlotInfo", function(name) return SLOT_IDS[name] end)
     api("GetInventoryItemLink", function(_, slot)

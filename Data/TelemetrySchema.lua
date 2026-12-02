@@ -28,6 +28,8 @@ local EQUIPMENT_SLOT_KEYS = {
     Trinket1Slot = "trinket_2",
     MainHandSlot = "main_hand",
     SecondaryHandSlot = "off_hand",
+    RangedSlot = "ranged",
+    AmmoSlot = "ammo",
 }
 
 local function nonEmpty(value)

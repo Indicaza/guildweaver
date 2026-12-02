@@ -44,7 +44,7 @@ Character payload schema 2 includes:
 - active talent/trait config, trees, nodes, entries, ranks, spell/definition ids, icons, positions, conditions, visible edges, and point currencies when exposed by the client
 - professions, skill values, modifiers, profession specialization config ids/tree ids
 - recipe snapshots collected opportunistically while the profession UI exposes them
-- every equipped slot with item id/link, quality, item level, icon, parsed enchant/gem/bonus/link modifier data, and safely cached item metadata
+- every equipped slot (head through off hand, plus `ranged` for bows, guns, crossbows, wands, thrown weapons and relics, and `ammo`) with item id/link, quality, item level, icon, parsed enchant/gem/bonus/link modifier data, and safely cached item metadata
 
 Recipe capture is opportunistic and never opens profession UI on the player's behalf. Previously captured recipe data is retained when later character captures occur outside the profession UI.
 
