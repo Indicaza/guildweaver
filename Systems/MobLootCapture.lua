@@ -250,6 +250,79 @@ local function inspectionOf(loot)
     return "complete", nil
 end
 
+-- What the atlas says a corpse's creature is: "boss" (a boss of an atlas
+-- dungeon, by NPC ID), "rare" (an atlas rare), "other" (in a dungeon, but
+-- neither: trash, or a creature the atlas does not list), or nil (outside
+-- dungeons, or no atlas). Only "boss" is a confirmed boss, and only because
+-- the loot window's own source GUID carried that NPC ID: never by timing.
+local function sourceRole(npcId, inDungeon)
+    local guide = GW.DungeonGuide
+    if not npcId or not guide or type(guide.InstanceFor) ~= "function" then return nil end
+    local okIndex, instanceId = pcall(guide.InstanceFor, nil, npcId)
+    instanceId = okIndex and instanceId or nil
+    if instanceId then
+        local okBoss, boss = false, nil
+        if type(guide.FindBoss) == "function" then okBoss, boss = pcall(guide.FindBoss, instanceId, nil, nil, npcId) end
+        if okBoss and boss then return "boss" end
+        local okDungeon, dungeon = false, nil
+        if type(guide.Dungeon) == "function" then okDungeon, dungeon = pcall(guide.Dungeon, instanceId) end
+        for _, rare in ipairs(okDungeon and type(dungeon) == "table" and type(dungeon.rares) == "table" and dungeon.rares or {}) do
+            if rare.npc == npcId then return "rare" end
+        end
+        return nil
+    end
+    return inDungeon and "other" or nil
+end
+GW.MobLootCapture.SourceRole = sourceRole
+
+local function isItemSlot(output)
+    return output.itemId ~= nil and not output.isCoin and (not output.currencyId or output.currencyId == 0)
+end
+
+-- A slot with plainly readable sources that are no creature (a chest, a
+-- container item, a player): no corpse's loot and no dungeon drop to report.
+local function plainNonCreature(output)
+    local sources = output.sources or {}
+    if not output.sourceMappingComplete or #sources == 0 then return false end
+    for _, source in ipairs(sources) do
+        if source.npcId or source.kind == nil or source.kind == "Creature" or source.kind == "Vehicle" then return false end
+    end
+    return true
+end
+
+-- Item slots no corpse could be named for (secret or missing source GUIDs,
+-- quantities that do not add up), and why. Dungeon loot all the same.
+local function unattributedItems(loot)
+    local items, byId, unreadable = {}, {}, true
+    for _, output in ipairs(loot.outputs) do
+        if isItemSlot(output) and not plainNonCreature(output) then
+            local attributed = false
+            if output.sourceMappingComplete then
+                for _, source in ipairs(output.sources or {}) do
+                    if source.npcId then attributed = true break end
+                end
+            end
+            if not attributed then
+                if #(output.sources or {}) > 0 then unreadable = false end
+                local item = byId[output.itemId]
+                if item then
+                    item.quantity = item.quantity + (output.quantity or 1)
+                else
+                    item = { itemId = output.itemId, name = output.name, qualityId = output.qualityId, iconFileDataId = output.iconFileDataId,
+                        quantity = output.quantity or 1, isQuestItem = output.isQuestItem }
+                    byId[output.itemId] = item
+                    table.insert(items, item)
+                end
+            end
+        end
+    end
+    return items, unreadable and "source_unreadable" or "source_incomplete"
+end
+
+local function fishingWindow()
+    return type(Globals.IsFishingLoot) == "function" and safe(Globals.IsFishingLoot) == true
+end
+
 local function skinningWindow()
     local capture = GW.SkinningCapture
     if not capture then return false end
@@ -332,6 +405,20 @@ function GW.MobLootCapture.CaptureNow()
     local fresh = {}
     local dungeon = GW.DungeonSessions
     local dungeonRun = dungeon and dungeon.Context and dungeon.Context() or nil
+    local instance = instanceContext()
+    local inDungeon = instance ~= nil and (instance.type == "party" or instance.type == "raid")
+    -- Items in a dungeon no corpse could be named for (GW.DungeonLoot):
+    -- reported once per window as unattributed, never as a creature's.
+    local dungeonLoot = GW.DungeonLoot
+    local gathering = GW.GatheringTelemetry.GatheringWindowOpen and GW.GatheringTelemetry.GatheringWindowOpen()
+    if inDungeon and dungeonLoot and type(dungeonLoot.RecordWindow) == "function" and not gathering and not fishingWindow() then
+        local items, reason = unattributedItems(loot)
+        if #items > 0 then
+            local ok, recorded = pcall(dungeonLoot.RecordWindow, items,
+                { reason = reason, slotCount = #loot.outputs, lootMethod = safe(Globals.GetLootMethod) })
+            for id in pairs(ok and type(recorded) == "table" and recorded or {}) do fresh[id] = true end
+        end
+    end
     for guid, source in pairs(sources) do
         local scope = scopeKey(guid)
         local first = seen[scope] == nil
@@ -357,20 +444,25 @@ function GW.MobLootCapture.CaptureNow()
                 schemaVersion = 1, observationId = guid, activity = "corpse_loot",
                 source = (function()
                     local identity = identityOf(guid, source.npcId)
+                    local role = sourceRole(source.npcId, inDungeon)
                     return { guid = guid, npcId = source.npcId, name = identity.name, nameSource = identity.nameSource,
-                        classification = identity.classification, kind = "creature" }
+                        classification = identity.classification, kind = "creature",
+                        role = role, roleBasis = role and "atlas_npc_id" or nil }
                 end)(),
                 outputs = outputs,
-                context = { location = location, instance = instanceContext(), lootMethod = safe(Globals.GetLootMethod),
+                context = { location = location, instance = instance, lootMethod = safe(Globals.GetLootMethod),
                     dungeonRun = dungeonRun },
                 capture = { attribution = "loot_source_pairs", visibility = "visible_to_observer", yieldBasis = "loot_window",
-                    inspection = inspection, partialReason = partialReason, slotCount = #loot.outputs },
+                    inspection = inspection, partialReason = partialReason, slotCount = #loot.outputs, observedAt = now },
             }, { capturedAt = previous.at, characterId = snapshot.characterId, realm = snapshot.realm,
                 region = snapshot.region, gameBuild = snapshot.gameBuild })
             if envelope and GW.Store.SetTelemetryEvent("mob_loot:" .. tostring(snapshot.characterId) .. ":" .. guid, envelope) then
                 remember(seen, scope, previous)
                 count = count + 1
-                for id in pairs(newItems) do fresh[id] = true end
+                for id in pairs(newItems) do
+                    fresh[id] = true
+                    if dungeonLoot and dungeonLoot.NoteSighting then dungeonLoot.NoteSighting(id) end
+                end
                 if dungeonRun and dungeon.NoteLoot then dungeon.NoteLoot() end
             end
         end

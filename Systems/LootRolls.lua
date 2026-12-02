@@ -168,12 +168,15 @@ function Rolls.NoteLootWindow(sources)
     end
 end
 
-local function pinnedSource(itemId)
+local function pinnedSource(itemId, inDungeon)
     local seen = Rolls.windowItems[itemId]
     if not seen or seen.count ~= 1 or clock() - seen.at > WINDOW_SECONDS then return nil end
     local _, corpse = next(seen.corpses)
     if not corpse or not tonumber(corpse.npcId) then return nil end
-    return { npcId = corpse.npcId, name = corpse.name, basis = "loot_window_single_source" }
+    local capture = GW.MobLootCapture
+    local role = capture and type(capture.SourceRole) == "function" and capture.SourceRole(corpse.npcId, inDungeon) or nil
+    return { npcId = corpse.npcId, name = corpse.name, basis = "loot_window_single_source", role = role,
+        roleBasis = role and "atlas_npc_id" or nil }
 end
 
 -- Telemetry ------------------------------------------------------------------------------
@@ -267,10 +270,23 @@ local function resolve(roll)
     end
     roll.item = item
     roll.outcome = "offered"
-    local source = pinnedSource(item.itemId)
+    -- Seen in a roll frame is seen: the item gets its definition from the
+    -- link alone (cold cache included), and the drop counts as sighted.
+    local economic = GW.EconomicItemTelemetry
+    if economic and type(economic.NoteItem) == "function" then
+        pcall(economic.NoteItem, { itemId = item.itemId, itemLink = item.link, name = item.name, qualityId = item.quality,
+            iconFileDataId = item.texture })
+    end
+    if GW.DungeonLoot and GW.DungeonLoot.NoteSighting then GW.DungeonLoot.NoteSighting(item.itemId) end
+    local instance = instanceContext()
+    local source = pinnedSource(item.itemId, instance ~= nil and (instance.type == "party" or instance.type == "raid"))
     local dungeon = GW.DungeonSessions and GW.DungeonSessions.Context and GW.DungeonSessions.Context() or nil
     local encounter = Rolls.lastEncounter
-    roll.context = { instance = instanceContext(), source = source, dungeonRun = dungeon,
+    -- attribution: the creature only from this client's own loot window
+    -- (one corpse held the item); otherwise "unattributed". The encounter
+    -- below is context (what ended last, and how long ago), never a source.
+    roll.context = { instance = instance, source = source, dungeonRun = dungeon,
+        attribution = source and "loot_window_single_source" or "unattributed",
         encounter = encounter and clock() - encounter.at <= WINDOW_SECONDS and
             { id = encounter.id, name = encounter.name, secondsSinceEnd = math.floor(clock() - encounter.at) } or nil }
     pcall(publish, roll)
@@ -359,7 +375,7 @@ function Rolls.NoteLootMessage(message)
     local now = clock()
     local won = nil
     local function consider(roll)
-        if roll.item and roll.item.itemKey == itemKey and roll.outcome ~= "won" and now - roll.at <= WIN_WINDOW_SECONDS + (roll.expiresAt - roll.at) then
+        if roll.item and roll.item.itemKey == itemKey and roll.outcome == "offered" and now - roll.at <= WIN_WINDOW_SECONDS + (roll.expiresAt - roll.at) then
             if not won or roll.at > won.at then won = roll end
         end
     end
@@ -375,6 +391,140 @@ function Rolls.NoteLootMessage(message)
     return true
 end
 
+-- Every loot line ------------------------------------------------------------------------
+
+-- The client's loot lines, most specific first ("x%d" before the plain
+-- form, "You won" before "%s won"). who: "self" or "other"; kind: "loot"
+-- or "won"; pushed: an item handed over rather than looted (quest rewards,
+-- items created or given).
+local LOOT_LINES = {
+    { "LOOT_ITEM_SELF_MULTIPLE", "self", "loot" }, { "LOOT_ITEM_SELF", "self", "loot" },
+    { "LOOT_ITEM_PUSHED_SELF_MULTIPLE", "self", "loot", true }, { "LOOT_ITEM_PUSHED_SELF", "self", "loot", true },
+    { "LOOT_ROLL_YOU_WON", "self", "won" },
+    { "LOOT_ITEM_MULTIPLE", "other", "loot" }, { "LOOT_ITEM", "other", "loot" },
+    { "LOOT_ITEM_PUSHED_MULTIPLE", "other", "loot", true }, { "LOOT_ITEM_PUSHED", "other", "loot", true },
+    { "LOOT_ROLL_WON", "other", "won" },
+}
+-- English, for a client that lacks one of the strings.
+local LOOT_LINE_FALLBACK = {
+    LOOT_ITEM_SELF = "You receive loot: %s.", LOOT_ITEM_SELF_MULTIPLE = "You receive loot: %sx%d.",
+    LOOT_ITEM_PUSHED_SELF = "You receive item: %s.", LOOT_ITEM_PUSHED_SELF_MULTIPLE = "You receive item: %sx%d.",
+    LOOT_ROLL_YOU_WON = "You won: %s", LOOT_ITEM = "%s receives loot: %s.", LOOT_ITEM_MULTIPLE = "%s receives loot: %sx%d.",
+    LOOT_ITEM_PUSHED = "%s receives item: %s.", LOOT_ITEM_PUSHED_MULTIPLE = "%s receives item: %sx%d.", LOOT_ROLL_WON = "%s won: %s",
+}
+
+-- A format string ("%s receives loot: %s.", "%2$s ... %1$s") as an anchored
+-- pattern and the argument each capture fills.
+function Rolls.CompileLootFormat(format)
+    if type(format) ~= "string" or format == "" then return nil end
+    local parts, order, position, index = { "^" }, {}, 0, 1
+    while index <= #format do
+        local char = string.sub(format, index, index)
+        if char == "%" then
+            local argument, kind, after = string.match(format, "^%%(%d)%$([sd])()", index)
+            if not kind then kind, after = string.match(format, "^%%([sd])()", index) end
+            if kind then
+                position = position + 1
+                table.insert(order, { argument = tonumber(argument) or position, kind = kind })
+                table.insert(parts, kind == "d" and "(%d+)" or "(.-)")
+                index = after
+            else
+                -- "%%" is a literal percent sign.
+                table.insert(parts, "%%")
+                index = index + (string.sub(format, index + 1, index + 1) == "%" and 2 or 1)
+            end
+        else
+            table.insert(parts, (string.gsub(char, "[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0")))
+            index = index + 1
+        end
+    end
+    table.insert(parts, "$")
+    return { pattern = table.concat(parts), order = order }
+end
+
+local compiledLines = nil
+
+local function lootLines()
+    if compiledLines then return compiledLines end
+    compiledLines = {}
+    for _, line in ipairs(LOOT_LINES) do
+        local format = Globals[line[1]]
+        if type(format) ~= "string" or format == "" then format = LOOT_LINE_FALLBACK[line[1]] end
+        local compiled = Rolls.CompileLootFormat(format)
+        if compiled then
+            compiled.who, compiled.kind, compiled.pushed = line[2], line[3], line[4] == true
+            table.insert(compiledLines, compiled)
+        end
+    end
+    return compiledLines
+end
+
+-- CHAT_MSG_LOOT as { who, kind, pushed, link, itemId, suffixId, itemKey,
+-- quantity }, or nil. The player named in the line is read past, never
+-- returned: only whether it was this character.
+function Rolls.ParseLootMessage(message)
+    message = plain(message)
+    if type(message) ~= "string" or not string.find(message, "item:", 1, true) then return nil end
+    for _, line in ipairs(lootLines()) do
+        local captures = { string.match(message, line.pattern) }
+        if captures[1] ~= nil then
+            local link, quantity = nil, nil
+            for position, spec in ipairs(line.order) do
+                local value = captures[position]
+                if spec.kind == "d" then
+                    quantity = quantity or tonumber(value)
+                elseif not link and Rolls.ParseLink(value) then
+                    link = value
+                end
+            end
+            local itemId, suffixId = Rolls.ParseLink(link)
+            if itemId then
+                return { who = line.who, kind = line.kind, pushed = line.pushed, link = link, itemId = itemId, suffixId = suffixId,
+                    itemKey = GW.LootSync.ItemKey(itemId, suffixId), quantity = quantity or 1 }
+            end
+        end
+    end
+    return nil
+end
+
+-- "Fern won: [item]": a roll this client saw for that item went to someone
+-- else. The oldest open offer of that item is the one decided; it is
+-- reported as not won, with nobody's name.
+function Rolls.NoteRollLost(itemKey)
+    local now = clock()
+    local lost = nil
+    local function consider(roll)
+        if roll.item and roll.item.itemKey == itemKey and roll.outcome == "offered"
+            and now - roll.at <= WIN_WINDOW_SECONDS + (roll.expiresAt - roll.at) then
+            if not lost or roll.at < lost.at then lost = roll end
+        end
+    end
+    for _, roll in pairs(Rolls.active) do consider(roll) end
+    for _, roll in ipairs(Rolls.ended) do consider(roll) end
+    if not lost then return false end
+    lost.outcome = "not_won"
+    pcall(publish, lost)
+    return true
+end
+
+-- Every loot line: the item gets a definition, a roll someone else won is
+-- closed as not won, and in a dungeon a drop no window or roll here showed
+-- is reported as unattributed chat evidence (GW.DungeonLoot).
+function Rolls.OnLootMessage(message)
+    local line = Rolls.ParseLootMessage(message)
+    if line then
+        local economic = GW.EconomicItemTelemetry
+        if economic and type(economic.NoteItem) == "function" then
+            pcall(economic.NoteItem, { itemId = line.itemId, itemLink = line.link, name = string.match(line.link, "%[(.-)%]") })
+        end
+        if line.kind == "won" and line.who == "other" then Rolls.NoteRollLost(line.itemKey) end
+        if not line.pushed and GW.DungeonLoot and type(GW.DungeonLoot.RecordChat) == "function" then
+            pcall(GW.DungeonLoot.RecordChat, line)
+        end
+    end
+    return Rolls.NoteLootMessage(message)
+end
+
 -- Events ---------------------------------------------------------------------------------
 
 Rolls.EVENTS = { "START_LOOT_ROLL", "CANCEL_LOOT_ROLL", "CHAT_MSG_LOOT", "ENCOUNTER_END", "PLAYER_ENTERING_WORLD" }
@@ -385,7 +535,7 @@ function Rolls.OnEvent(event, ...)
     elseif event == "CANCEL_LOOT_ROLL" then
         Rolls.End(tonumber(plain((...))), "cancelled")
     elseif event == "CHAT_MSG_LOOT" then
-        Rolls.NoteLootMessage((...))
+        Rolls.OnLootMessage((...))
     elseif event == "ENCOUNTER_END" then
         local id, name, _, _, success = ...
         success = plain(success)

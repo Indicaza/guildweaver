@@ -58,6 +58,7 @@ Systems/SkinningCapture.lua
 Systems/MiningCapture.lua
 Systems/FishingPoolProbe.lua
 Systems/FishingCapture.lua
+Systems/DungeonLoot.lua
 Systems/MobLootCapture.lua
 Systems/AuctionCapture.lua
 Systems/LootSync.lua

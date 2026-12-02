@@ -397,6 +397,13 @@ Holdfast counts one corpse once however many Guildweaver players saw it.
 Not verified in the client: that `GetLootSourceInfo` maps every slot on
 Forever, and what a second looter sees under group loot.
 
+Since then (README, "Corpse loot"): `mob_loot` adds `source.role` (`boss`,
+`rare`, `other`; `roleBasis = "atlas_npc_id"`) and `capture.observedAt`, and
+slots no corpse can be named for inside a dungeon (Forever hides creature
+GUIDs there) become `dungeon_loot` events marked `attribution =
+"unattributed"`, never a creature's. They never count toward a drop rate:
+their inspection is always `partial`.
+
 ## Client art: maps and portraits
 
 `Data/DungeonJournalArt.generated.lua` (`GW.DungeonJournalArt`) holds IDs
