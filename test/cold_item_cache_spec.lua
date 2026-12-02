@@ -25,7 +25,7 @@ local function atMost(actual, limit, label)
 end
 
 local CHEST_SLOT, CHEST_ITEM = 5, 10005
-local HEAD_SLOT, HEAD_ITEM = 1, 10001
+local HEAD_SLOT = 1
 
 local function equipmentItem(env, slotId)
     local record = env:stream("equipment:")
@@ -147,7 +147,7 @@ end
 -- 6. The shared item catalog never publishes a placeholder as a complete
 --    definition.
 do
-    local env = coldStart(true)
+    coldStart(true)
     for key, record in pairs(Env.telemetry()) do
         if key:find("item_definition", 1, true) or key:find("game_item_definition", 1, true) then
             local item = record.envelope and record.envelope.payload and record.envelope.payload.item
