@@ -159,6 +159,115 @@ local function printFishing()
     GW.Print("Recorded catches reach the website after /reload or logout. /gw sync sends them now.")
 end
 
+-- /gw wishlist: where the wishlist in the game came from and what it holds
+-- for this character here. /gw wishlist test: the real alert (notice and
+-- chime) for one of this character's own wishlist items. Nothing is
+-- recorded, nothing is marked, no telemetry is written.
+-- This character's wanted items that drop in the instance the player is
+-- in: by the website's own instanceId/sources (wishlist contract 2), and by
+-- the guide's loot lists. Returns the place's name (nil outside dungeons)
+-- and rows { wanted = entry }.
+local function wishlistHere()
+    local sync, guide = GW.LootSync, GW.DungeonGuide
+    local instance = GW.DungeonLoot and GW.DungeonLoot.Instance and GW.DungeonLoot.Instance() or nil
+    local id = guide and guide.CurrentGuideId and guide.CurrentGuideId() or nil
+    if not instance and not id then return nil, {} end
+    local rows, seen = {}, {}
+    local function add(entry)
+        if entry and not seen[entry.itemKey] and not sync.IsAcquired(entry.itemKey) then
+            seen[entry.itemKey] = true
+            table.insert(rows, { wanted = entry })
+        end
+    end
+    for _, entry in ipairs(sync.WishlistItems()) do
+        if instance and sync.DropsIn(entry, instance.instanceId) then add(entry) end
+    end
+    local name = instance and instance.name
+    if id then
+        local dungeon = guide.Dungeon and guide.Dungeon(id)
+        name = dungeon and dungeon.name or name or tostring(id)
+        for _, row in ipairs(guide.LootRows and guide.LootRows(id) or {}) do
+            if row.wanted and not row.acquired then add(row.wanted) end
+        end
+    end
+    return name or "This instance", rows
+end
+
+local function wishlistSample()
+    local sync = GW.LootSync
+    local _, rows = wishlistHere()
+    if rows[1] then return rows[1].wanted end
+    for _, entry in ipairs(sync.WishlistItems()) do
+        if not sync.IsAcquired(entry.itemKey) then return entry end
+    end
+    return sync.WishlistItems()[1]
+end
+
+local function printWishlist(action)
+    local sync, alerts = GW.LootSync, GW.LootAlerts
+    if action == "test" then
+        local entry = wishlistSample()
+        if not entry then
+            GW.LootAlertUI.Preview("wishlist")
+            GW.Print("No wishlist item for this character yet, so the test used a made-up one. Nothing was recorded.")
+            return
+        end
+        local name = entry.name
+        if (not name or name == "") and type(GetItemInfo) == "function" then
+            local ok, itemName = pcall(GetItemInfo, entry.itemId)
+            name = ok and itemName or nil
+        end
+        local icon = nil
+        local itemInfoInstant = _G.GetItemInfoInstant
+        if type(itemInfoInstant) == "function" then
+            local ok, _, _, _, _, texture = pcall(itemInfoInstant, entry.itemId)
+            icon = ok and texture or nil
+        end
+        local item = { itemId = entry.itemId, itemKey = entry.itemKey, name = name or ("Item " .. entry.itemId), quality = entry.qualityId, texture = icon }
+        local alert = { category = "wishlist", primary = { id = "wishlist", wishPriority = entry.priority, note = entry.note or "" },
+            reasons = { { id = "wishlist" } }, priority = alerts.PRIORITY.wishlist, sound = true }
+        local shown = GW.LootAlertUI.Present({ item = item, alert = alert, lootWindow = true, test = true })
+        alerts.PlayChime(true)
+        GW.Print("Test wishlist alert: " .. item.name .. " (" .. entry.itemKey .. ")."
+            .. (alerts.Prefs().toast == false and " Toasts are off, so outside a dungeon only the chime plays (/gw loot toast on)." or "")
+            .. " Nothing was recorded.")
+        return shown
+    end
+    local status = sync.Status()
+    local now = type(GetServerTime) == "function" and tonumber(GetServerTime()) or 0
+    local function age(at)
+        return tonumber(at) and at > 0 and alerts.FormatAge(math.max(0, now - at)) or "unknown"
+    end
+    if not status.loaded then
+        GW.Print("Wishlist: none in the game yet. Edit it on the website; the bridge writes it into the add-on and it loads at the next /reload.")
+        return
+    end
+    local results = { applied = "new this login", unchanged = "same as last login", kept = "the bridge's file was missing or unreadable, last good copy in use",
+        stale = "the bridge's file was older, last good copy in use", empty = "nothing loaded" }
+    GW.Print(string.format("Wishlist from the bridge: revision %s, website data %s, file written %s, loaded %s (%s).", tostring(status.revision),
+        age(status.generatedAt), status.writtenAt and age(status.writtenAt) or "unknown (older bridge)", age(status.receivedAt),
+        results[status.result] or tostring(status.result)))
+    if not status.matched then
+        GW.Print("None of its " .. status.characters .. " character(s) is this one, so nothing alerts here. Sync this character (/reload), then check the website.")
+        return
+    end
+    GW.Print(string.format("%s: %d item(s) (list revision %s, edited %s), %d received since (no longer alerting).", tostring(status.characterName),
+        status.wanted, tostring(status.wishlistRevision), age(status.wishlistUpdatedAt), status.acquired or 0))
+    local here, rows = wishlistHere()
+    if here then
+        local names = {}
+        for index, row in ipairs(rows) do
+            if index > 6 then table.insert(names, "+" .. (#rows - 6) .. " more") break end
+            table.insert(names, tostring(row.wanted.name or row.wanted.itemKey))
+        end
+        GW.Print(#rows > 0 and (here .. ": " .. #rows .. " wanted here: " .. table.concat(names, ", ") .. ".")
+            or (here .. ": nothing on your wishlist drops here, as far as the guide knows."))
+    end
+    local prefs = alerts.Prefs()
+    GW.Print("Wishlist alerts " .. (prefs.wishlist ~= false and "on" or "off") .. ", sound " .. (prefs.sound ~= false and "on" or "off")
+        .. ". /gw wishlist test plays one.")
+end
+
 SLASH_GUILDWEAVER1 = "/guildweaver"
 SLASH_GUILDWEAVER2 = "/gw"
 
@@ -332,6 +441,11 @@ SlashCmdList.GUILDWEAVER = function(message)
         return
     end
 
+    if command == "wishlist" or command:find("^wishlist ") then
+        printWishlist(command:match("^wishlist%s*(%S*)"))
+        return
+    end
+
     if command == "loot" or command:find("^loot ") then
         local action, rest = command:match("^loot%s*(%S*)%s*(.-)$")
         local alerts, sync = GW.LootAlerts, GW.LootSync
@@ -498,6 +612,7 @@ SlashCmdList.GUILDWEAVER = function(message)
     end
 
     if command == "help" then
+        GW.Print("/gw wishlist shows where this character's wishlist came from, how old it is and what is wanted in this dungeon; /gw wishlist test plays a real wishlist alert with one of its items.")
         GW.Print("/gw farm start and /gw farm stop measure a farming run. /gw farm shows its status.")
         GW.Print("/gw dungeon shows the open dungeon run. Its timer starts on your first pull; /gw dungeon start and /gw dungeon stop control it by hand. /gw dungeon split [name] marks a split (named after your target without a name), /gw dungeon finish ends the run, /gw dungeon hud on|off shows or hides the tracker, /gw dungeon mode cycles minimized/compact/expanded. /gw obj manages your dungeon objectives.")
         GW.Print("/gw guide opens the Dungeon Guide (bosses, mechanics, loot, rares) on the dungeon you are in or the last one picked.")
