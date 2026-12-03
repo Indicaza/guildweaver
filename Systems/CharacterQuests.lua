@@ -27,6 +27,12 @@ local _, GW = ...
 -- Only quest ids, coverage and the character's faction, race, class and
 -- level are kept or sent: no titles, no text.
 --
+-- Whether a logged quest can be shared (the game's own answer, for the
+-- journal only; it is not part of the quest_state payload):
+--   C_QuestLog.IsPushableQuest(questID), else GetQuestLogPushable() for the
+--   selected entry (SelectQuestLogEntry, then the player's selection is put
+--   back). Neither: not known (nil), never assumed.
+--
 -- Costs: nothing per frame. Quest events mark what changed and one capture
 -- runs DEBOUNCE seconds later, never in combat (it waits for the end of the
 -- fight). The quest log is re-read on its own updates; the completed list
@@ -183,10 +189,43 @@ local function scanModernLog(log)
                 local okComplete, value = pcall(log.IsComplete, id)
                 if okComplete and (value == true or value == false) then complete = value end
             end
-            table.insert(entries, { questId = id, isComplete = complete })
+            local pushable = nil
+            if type(log.IsPushableQuest) == "function" then
+                local okPush, value = pcall(log.IsPushableQuest, id)
+                if okPush and (value == true or value == false) then pushable = value end
+            end
+            table.insert(entries, { questId = id, isComplete = complete, pushable = pushable })
         end
     end
     return entries
+end
+
+-- The classic client answers "can this be shared" only for the selected
+-- log entry. A quest's answer never changes, so each quest is asked once a
+-- session (later log updates select nothing). The player's selection is
+-- put back after asking. nil when the client cannot say.
+local pushableKnown = {}
+local function classicPushable()
+    local select, pushable, selection = Globals.SelectQuestLogEntry, Globals.GetQuestLogPushable, Globals.GetQuestLogSelection
+    if type(select) ~= "function" or type(pushable) ~= "function" or type(selection) ~= "function" then return nil end
+    local okSelected, selected = pcall(selection)
+    if not okSelected then return nil end
+    local moved = false
+    return function(index, id)
+        if pushableKnown[id] ~= nil then return pushableKnown[id] end
+        local value = nil
+        moved = true
+        if pcall(select, index) then
+            local okValue, answer = pcall(pushable)
+            -- 1 or true: it can be shared; nil, 0 or false: it cannot (the
+            -- classic API answers 1 or nil).
+            if okValue then value = answer == true or answer == 1 end
+        end
+        if value ~= nil then pushableKnown[id] = value end
+        return value
+    end, function()
+        if moved then pcall(select, tonumber(selected) or 0) end
+    end
 end
 
 local function scanClassicLog()
@@ -195,18 +234,29 @@ local function scanClassicLog()
     if not total then return nil, "unreadable" end
     if total > CQ.MAX_LOG_ENTRIES * 2 then return nil, "too-many" end
     local entries = {}
+    local askPushable, restore = classicPushable()
     for index = 1, total do
         local okTitle, _, _, _, isHeader, isCollapsed, isComplete, _, id = pcall(Globals.GetQuestLogTitle, index)
-        if not okTitle then return nil, "unreadable" end
+        if not okTitle then
+            if restore then restore() end
+            return nil, "unreadable"
+        end
         if isHeader then
-            if isCollapsed then return nil, "collapsed" end
+            if isCollapsed then
+                if restore then restore() end
+                return nil, "collapsed"
+            end
         else
             id = questId(id)
-            if not id then return nil, "unreadable" end
+            if not id then
+                if restore then restore() end
+                return nil, "unreadable"
+            end
             -- 1 complete, -1 failed, nil not yet.
-            table.insert(entries, { questId = id, isComplete = isComplete == 1 or isComplete == true })
+            table.insert(entries, { questId = id, isComplete = isComplete == 1 or isComplete == true, pushable = askPushable and askPushable(index, id) })
         end
     end
+    if restore then restore() end
     return entries
 end
 
@@ -278,6 +328,16 @@ local function completeOf(log)
     return complete
 end
 
+-- The game's own "can be shared" for logged quests (true/false; absent when
+-- the client did not say).
+local function pushableOf(log)
+    local pushable = {}
+    for _, entry in ipairs(log.entries or {}) do
+        if entry.pushable == true or entry.pushable == false then pushable[entry.questId] = entry.pushable end
+    end
+    return pushable
+end
+
 local function buildState()
     local who = character()
     local completed, log = session.completed, session.log
@@ -286,7 +346,7 @@ local function buildState()
         completed = { coverage = completed.coverage, ids = completed.ids, checked = completed.checked },
         -- Whether each logged quest's objectives are done (true/false; absent
         -- when the client did not say): the planner's turn-in list.
-        questLog = { coverage = log.coverage, ids = log.ids, complete = completeOf(log) },
+        questLog = { coverage = log.coverage, ids = log.ids, complete = completeOf(log), pushable = pushableOf(log) },
         capturedAt = now(),
     }
     return session.state, who

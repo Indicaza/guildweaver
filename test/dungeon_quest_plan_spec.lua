@@ -208,7 +208,35 @@ equal(removed[1], "handle1", "the previous TomTom waypoint is replaced")
 _G.TomTom = { AddWaypoint = function() error("broken TomTom") end }
 _G.C_Map.CanSetUserWaypointOnMap = nil
 equal((P.SetWaypoint(record)), "blizzard", "a failing TomTom falls back")
+-- A TomTom with only AddWaypointToCurrentZone: used only on the player's own map, in percent.
+local current = {}
+_G.UiMapPoint, _G.C_SuperTrack = nil, nil
+_G.TomTom = { AddWaypointToCurrentZone = function(_, x, y, desc) table.insert(current, { x = x, y = y, desc = desc }) return "zone-handle" end }
+_G.C_Map.GetBestMapForUnit = function() return 1429 end
+equal((P.SetWaypoint(record)), "text", "the player is elsewhere: no current-zone waypoint")
+equal(#current, 0)
+_G.C_Map.GetBestMapForUnit = function() return 1453 end
+equal((P.SetWaypoint(record)), "tomtom", "the player is on the map: TomTom's current-zone waypoint")
+equal(current[1].x, 65.4, "percent")
+equal(current[1].desc, "Wilder Thistlenettle")
+_G.C_Map.GetBestMapForUnit = nil
+equal((P.SetWaypoint(record)), "text", "the client cannot say where the player is: no waypoint")
+-- A step without coordinates has no record and no waypoint.
+equal(P.SetWaypoint(nil), nil)
 _G.C_Map, _G.TomTom, _G.UiMapPoint, _G.C_SuperTrack = nil, nil, nil, nil
+
+-- 4b. Where a quest's objectives are, from the catalog's evidence --------------------------------
+do
+    local catalog = R.Catalog(36)
+    local inside = {}
+    for _, entry in ipairs(catalog.entries) do inside[entry.quest.questId] = entry.inside or "unknown" end
+    equal(inside[166], "objectives", "VanCleef's head drops inside")
+    equal(inside[168], "unknown", "no evidence: not known, never outside")
+    local evaluated = R.Evaluate(catalog.entries, nil)
+    local carried
+    for _, row in ipairs(evaluated.quests) do if row.quest.questId == 166 then carried = row.inside end end
+    equal(carried, "objectives", "readiness rows carry it")
+end
 
 -- 5. The journal's checklist ----------------------------------------------------------------
 do
@@ -221,6 +249,7 @@ do
         GetNumQuestLogEntries = function() return 1 end,
         GetInfo = function(index) return index == 1 and { questID = 168, title = "Collecting Memories", isHeader = false } or nil end,
         IsComplete = function(id) return id == 168 end,
+        IsPushableQuest = function(id) return id == 168 end,
     }
     env2:dispatch("QUEST_LOG_UPDATE")
     addon2.CharacterQuests.Capture("test", true)
@@ -248,6 +277,13 @@ do
     contains(turnIn.text.gwText, "not in our data", "no turn-in location without editorial data")
     -- The quest groups are still there, after it.
     equal(page.questRows.items[1].shown ~= false, true)
+    -- Each quest row says where its objectives are and whether it can be shared.
+    local prepOf = {}
+    for _, row in ipairs(page.questRows.items) do if row.shown ~= false and row.gwData then prepOf[row.gwData.id] = row.prep.gwText or "" end end
+    contains(prepOf[166], "Objectives in the dungeon")
+    contains(prepOf[166], "Shareable", "the catalog's flag")
+    contains(prepOf[168], "Where its objectives are: not in our data", "no evidence: said, not guessed")
+    contains(prepOf[168], "You can share it", "in the log and the game says it can be shared")
     -- A waypoint button without TomTom or a map API: the coordinates as text.
     local travel
     for _, row in ipairs(rows) do if row.gwData.record then travel = row break end end

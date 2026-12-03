@@ -1276,6 +1276,10 @@ local function questRow(parent)
     row.giver = noWrap(UI.Text(row, "small", "textMuted"))
     row.giver:SetPoint("TOPLEFT", row, "TOPLEFT", 22, -18)
     row.giver:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+    -- Group preparation: where the objectives are and whether it can be shared.
+    row.prep = noWrap(UI.Text(row, "small", "textMuted"))
+    row.prep:SetPoint("TOPLEFT", row, "TOPLEFT", 22, -34)
+    row.prep:SetPoint("RIGHT", row, "RIGHT", 0, 0)
     row.objective = wrapText(row, "small", "text")
     row.objective:SetPoint("TOPLEFT", row, "TOPLEFT", 22, -34)
     row.objective:SetPoint("RIGHT", row, "RIGHT", 0, 0)
@@ -1322,6 +1326,7 @@ local function questRow(parent)
         end
         if quest.why then table.insert(giver, Theme.Colorize("Not known: " .. quest.why, "textFaint")) end
         UI.SetText(self.giver, #giver > 0 and table.concat(giver, SEP) or Theme.Colorize("No giver or objective in the atlas.", "textFaint"))
+        UI.SetText(self.prep, GuideUI.QuestPrepText(quest) or "")
         UI.SetText(self.objective, quest.obj or "")
         local rewards = {}
         for _, itemId in ipairs(quest.rew or {}) do
@@ -1341,6 +1346,15 @@ local function questRow(parent)
         self:SetWidth(width)
         local quest = self.gwData
         local y = -34
+        if GuideUI.QuestPrepText(quest) then
+            self.prep:Show()
+            y = -50
+        else
+            self.prep:Hide()
+        end
+        self.objective:ClearAllPoints()
+        self.objective:SetPoint("TOPLEFT", self, "TOPLEFT", 22, y)
+        self.objective:SetPoint("RIGHT", self, "RIGHT", 0, 0)
         if quest.obj then
             self.objective:SetWidth(math.max(60, width - 22))
             local ok, measured = pcall(self.objective.GetStringHeight, self.objective)
@@ -1961,17 +1975,43 @@ local function questView(entry, atlasById, characterState)
         table.insert(chain, { name = known and known.name or ("Quest " .. prerequisite.questId),
             status = Readiness.PrerequisiteStatus(prerequisite, characterState or Readiness.EmptyState()) })
     end
+    -- The giver, its zone and its coordinates from one source: the atlas's
+    -- giver when it names one (with the catalog's spot only for the same
+    -- giver), else the catalog's. A location is never borrowed from
+    -- another giver.
+    local giver, where, x, y = quest.giver, quest.zone, quest.x, quest.y
+    if atlas and atlas.giver then
+        giver, where, x, y = atlas.giver, atlas.where, atlas.where and atlas.x, atlas.where and atlas.y
+        if not (x and y) and atlas.giver == quest.giver then where, x, y = quest.zone or atlas.where, quest.x, quest.y end
+        if not (x and y) then x, y = nil, nil end
+    end
+    local pushable = characterState and characterState.questLog and characterState.questLog.pushable
     return {
         id = quest.questId, name = quest.name, lvl = quest.level, min = quest.minLevel,
         fac = quest.faction == "alliance" and "A" or (quest.faction == "horde" and "H" or nil),
-        giver = atlas and atlas.giver or quest.giver, where = atlas and atlas.where or quest.zone,
-        x = atlas and atlas.where and atlas.x or quest.x, y = atlas and atlas.where and atlas.y or quest.y,
+        giver = giver, where = where, x = x, y = y,
+        inside = entry.inside or "unknown", shareable = quest.shareable or "unknown",
+        canShare = entry.state == "accepted" and pushable and pushable[quest.questId] or nil,
         obj = atlas and atlas.obj, rew = atlas and atlas.rew, choice = atlas and atlas.choice,
         prek = quest.prerequisitesKnown == false and false or nil,
         state = entry.state, chain = #chain > 0 and chain or nil,
         why = entry.state == "unknown" and Readiness.UnknownReason(entry.reasons) or nil,
         turnIn = entry.turnIn,
     }
+end
+
+-- A quest row's preparation line: where its objectives are and whether
+-- it can be shared. Unknowns are said, never left out or guessed.
+local INSIDE_WORDS = { objectives = "Objectives in the dungeon", giver = "Giver in the dungeon; objectives not known", unknown = "Where its objectives are: not in our data" }
+function GuideUI.QuestPrepText(quest)
+    if not quest or not quest.inside then return nil end
+    local parts = { INSIDE_WORDS[quest.inside] or INSIDE_WORDS.unknown }
+    if quest.canShare == true then table.insert(parts, Theme.Colorize("You can share it (the game says so)", "good"))
+    elseif quest.canShare == false then table.insert(parts, "The game says it cannot be shared")
+    elseif quest.shareable == "yes" then table.insert(parts, "Shareable")
+    elseif quest.shareable == "no" then table.insert(parts, "Not shareable")
+    else table.insert(parts, Theme.Colorize("Shareable: not known", "textFaint")) end
+    return table.concat(parts, SEP)
 end
 
 -- The quest groups, most urgent first; quiet ones (chains, optional,

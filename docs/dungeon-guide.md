@@ -182,6 +182,22 @@ prerequisite chain with where each step stands, and, when the atlas has
 them, the objective and rewards. A summary line on top says what the client
 could not give (for example a collapsed quest log header).
 
+Each quest row also says where its objectives are and whether it can be
+shared. "Objectives in the dungeon" appears only when AzerothCore evidence
+for this dungeon (a creature, an object or a drop inside it) says so; with
+no evidence the row says "not in our data", never "outside". The packaged
+file carries this as each dungeon's `inside` string. For a quest in your
+log, the game's own answer wins: `C_QuestLog.IsPushableQuest`, or on a
+classic client `SelectQuestLogEntry` + `GetQuestLogPushable`. Each quest is
+asked once a session and your quest log selection is put back. This answer
+stays in the journal and is not sent in `quest_state`. Otherwise the row
+shows the catalog's flag (Shareable / Not shareable / not known).
+
+Waypoints: TomTom `AddWaypoint(uiMapID, x, y, opts)`. A TomTom that only has
+`AddWaypointToCurrentZone` is used only when `C_Map.GetBestMapForUnit("player")`
+is the waypoint's map. Then the client's own pin, then coordinates as text.
+A step without coordinates has no waypoint button.
+
 ### The quests: `Data/DungeonQuests.generated.lua`
 
 Holdfast's quest catalog, every quest a dungeon shows by default (753

@@ -260,6 +260,20 @@ local function questOf(raw, problems)
     }
 end
 
+-- Where this dungeon's AzerothCore evidence puts a quest (the catalog's
+-- per-dungeon `evidence`): "i" an objective (a creature, an object, or an
+-- item they drop) is inside the instance, "g" only its giver is, "-" no
+-- evidence (not known: never "outside").
+function Quests.insideOf(rawQuest)
+    local giver = false
+    for _, evidence in ipairs(list(rawQuest.evidence)) do
+        local kind = type(evidence) == "table" and present(evidence.kind) or nil
+        if kind == "item" or kind == "npc" or kind == "object" then return "i" end
+        if kind == "giver" then giver = true end
+    end
+    return giver and "g" or "-"
+end
+
 -- The catalog as the generated file's tables: quests by id, and per dungeon
 -- whether a source lists its quests and its quests in catalog order, each
 -- with its relevance and wing.
@@ -275,7 +289,7 @@ function Quests.normalize(catalog)
         if not instanceId then
             problem(problems, "a dungeon without an instance id")
         else
-            local entry = { id = instanceId, curated = present(raw.curated) == true, ids = {}, rel = {}, wings = {} }
+            local entry = { id = instanceId, curated = present(raw.curated) == true, ids = {}, rel = {}, wings = {}, inside = {} }
             for _, rawQuest in ipairs(list(raw.quests)) do
                 local relevance = present(rawQuest.relevance)
                 if relevance == "zone" then
@@ -297,6 +311,7 @@ function Quests.normalize(catalog)
                         table.insert(entry.ids, quest.id)
                         table.insert(entry.rel, RELEVANCE[relevance])
                         entry.wings[#entry.ids] = str(rawQuest.wing, 80)
+                        table.insert(entry.inside, Quests.insideOf(rawQuest))
                     end
                 end
             end
@@ -362,7 +377,8 @@ function Quests.render(n, commit)
     add("--   s shareable, n not shareable; neither = not known),\n")
     add("--   giver, zone (index into Z, its UiMap id in M), x, y (permille), startsFromItem, races, classes,\n")
     add("--   prerequisites (ids; negative = must be in the quest log) }\n")
-    add("-- Dungeon: { curated, ids, relevance (one letter per id: d o p r u), wings (by position) }\n")
+    add("-- Dungeon: { curated, ids, relevance (one letter per id: d o p r u), wings (by position),\n")
+    add("--   inside (one letter per id: i its targets or drops are in the instance, g only its giver is, - not known) }\n")
     local editorialIds = sortedKeys(n.editorial or {})
     add("-- E: published quest edits from Holdfast's Dungeon Content Studio, by instance id\n")
     add("--   (contract schema 1, coordinates in permille); empty without --editorial.\n")
@@ -396,8 +412,12 @@ function Quests.render(n, commit)
             table.insert(ids, tostring(id))
             if d.wings[position] then table.insert(wings, string.format("[%d]=%s", position, quote(d.wings[position]))) end
         end
-        add(string.format("D[%d]={%s,{%s},%s%s}\n", d.id, scalar(d.curated), table.concat(ids, ","), quote(table.concat(d.rel)),
-            #wings > 0 and (",{" .. table.concat(wings, ",") .. "}") or ""))
+        local wingText = #wings > 0 and ("{" .. table.concat(wings, ",") .. "}") or nil
+        local inside = table.concat(d.inside or {})
+        local tail = ""
+        if string.find(inside, "[ig]") then tail = "," .. (wingText or "nil") .. "," .. quote(inside)
+        elseif wingText then tail = "," .. wingText end
+        add(string.format("D[%d]={%s,{%s},%s%s}\n", d.id, scalar(d.curated), table.concat(ids, ","), quote(table.concat(d.rel)), tail))
     end
     add("local E = {}\n")
     for _, id in ipairs(editorialIds) do add(string.format("E[%d]=%s\n", id, literal(n.editorial[id]))) end
