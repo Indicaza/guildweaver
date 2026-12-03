@@ -132,4 +132,55 @@ do
     print(string.format("packaged rates: %d of VanCleef's drops rated", rated))
 end
 
+
+-- 3. An item the client has not loaded: never "Retrieving item information" ---------------
+do
+    local env = Env.new()
+    local addon = env:load()
+    _G.IsInInstance = function() return false, "none" end
+    _G.GetInstanceInfo = function() return "Elwynn Forest", "none", 0, "", 0, 0, false, 0 end
+    env:login()
+    env:advance(3)
+    local guide, guideUI = addon.DungeonGuide, addon.DungeonGuideUI
+    local tooltip = _G.GameTooltip
+    local cached, first, lines, requested = false, nil, {}, {}
+    rawset(tooltip, "GetName", function() return "GameTooltip" end)
+    rawset(_G, "GameTooltipTextLeft1", { GetText = function() return first end })
+    rawset(tooltip, "SetOwner", function() end)
+    rawset(tooltip, "ClearLines", function() lines = {}; first = nil end)
+    rawset(tooltip, "SetHyperlink", function(_, link)
+        lines = {}
+        first = cached and "Cruel Barb" or "Retrieving item information"
+        table.insert(lines, "link:" .. link)
+    end)
+    rawset(tooltip, "AddLine", function(_, text) if not first then first = text end table.insert(lines, text) end)
+    rawset(tooltip, "Show", function() end)
+    _G.C_Item.RequestLoadItemDataByID = function(itemId) table.insert(requested, itemId) end
+    local owner = { IsMouseOver = function() return true end }
+    local row = { itemId = 5191, item = guide.Item(5191), from = "Edwin VanCleef", kind = "creature", listedBy = "AzerothCore" }
+    guideUI.ShowItemTooltip(owner, row)
+    local all = table.concat(lines, "\n")
+    equal(string.find(all, "Retrieving", 1, true), nil, "the placeholder is replaced")
+    contains(all, row.item.n, "the journal's name for the item stands in")
+    contains(all, "Drops from Edwin VanCleef")
+    equal(requested[1], 5191, "the item's data is asked for")
+    equal(guideUI.awaitedItem, 5191)
+    -- Another item's data changes nothing; this one's brings the client's tooltip.
+    env:dispatch("GET_ITEM_INFO_RECEIVED", 40000, true)
+    equal(guideUI.awaitedItem, 5191)
+    cached = true
+    env:dispatch("GET_ITEM_INFO_RECEIVED", 5191, true)
+    equal(guideUI.awaitedItem, nil)
+    contains(table.concat(lines, "\n"), "link:item:5191", "the client's own tooltip once the item arrives")
+    contains(table.concat(lines, "\n"), "Drops from Edwin VanCleef", "with the journal's lines under it")
+    -- An item the server does not know keeps the stand-in; leaving forgets it.
+    cached = false
+    guideUI.ShowItemTooltip(owner, row)
+    env:dispatch("GET_ITEM_INFO_RECEIVED", 5191, false)
+    equal(string.find(table.concat(lines, "\n"), "Retrieving", 1, true), nil)
+    guideUI.ShowItemTooltip(owner, row)
+    guideUI.HideTooltip()
+    equal(guideUI.awaitedItem, nil, "a hidden tooltip waits for nothing")
+end
+
 print("loot rates spec passed")
