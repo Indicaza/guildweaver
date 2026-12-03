@@ -1410,6 +1410,12 @@ local function encounterId(value)
     return id and id > 0 and math.floor(id) or nil
 end
 
+-- The latest encounter event this session, in memory only, for /gw dungeon
+-- status: what the client last said (started, killed, wiped), not saved.
+local function noteEncounter(run, state, id, name)
+    Sessions.lastEncounter = { runId = run.runId, state = state, encounterId = encounterId(id), name = text(name), at = serverNow() }
+end
+
 -- One kill per boss per run. ENCOUNTER_END and BOSS_KILL both report a
 -- kill: the same encounter id, the same name, or (with neither) a second
 -- report within a few seconds is the same kill. Kills are never inferred
@@ -1519,6 +1525,7 @@ local handlers = {
         -- The boss being fought, for the tracker's boss frame.
         run.engaged = { encounterId = encounterId(id), name = text(name), since = timerOffset(run) }
         addEvent(run, "encounter_start", { encounterId = encounterId(id), name = text(name) })
+        noteEncounter(run, "started", id, name)
     end),
     ENCOUNTER_END = withRun(function(run, id, name, _, _, success)
         Sessions.encounterEventsAvailable = true
@@ -1527,9 +1534,11 @@ local handlers = {
         success = scalar(success)
         if success == 1 or success == true then
             recordKill(run, encounterId(id), name, "encounter_end")
+            noteEncounter(run, "killed", id, name)
         elseif success == 0 or success == false then
             -- The encounter reset (the group wiped or left it).
             addEvent(run, "encounter_failed", { encounterId = encounterId(id), name = text(name) })
+            noteEncounter(run, "wiped", id, name)
         end
     end),
     -- Moving between floors: the floor may name the wing.
@@ -1539,6 +1548,7 @@ local handlers = {
         Sessions.encounterEventsAvailable = true
         run.encounterEvents = true
         recordKill(run, encounterId(id), name, "boss_kill")
+        noteEncounter(run, "killed", id, name)
     end),
 }
 

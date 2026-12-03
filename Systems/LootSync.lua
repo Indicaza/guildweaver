@@ -58,11 +58,36 @@ local function wishlistItem(raw)
     if not isTable(raw) or not wholeNumber(raw.itemId, 1) or not validKey(raw.itemKey, raw.itemId) or not PRIORITIES[raw.priority] then
         return nil
     end
+    -- Contract 2 (additive, optional): the game instance the item drops in,
+    -- and up to three sources { instanceId, dungeon, boss, kind, confidence,
+    -- npcId }. Anything malformed in them is dropped, never the item.
+    local sources = {}
+    for index, source in ipairs(isTable(raw.sources) and raw.sources or {}) do
+        if index > 3 then break end
+        if isTable(source) and (source.instanceId == nil or wholeNumber(source.instanceId, 1)) then
+            table.insert(sources, { instanceId = source.instanceId, dungeon = text(source.dungeon, 80), boss = text(source.boss, 80),
+                kind = text(source.kind, 32), confidence = text(source.confidence, 32),
+                npcId = wholeNumber(source.npcId, 1) and source.npcId or nil })
+        end
+    end
     return {
         itemId = raw.itemId, itemKey = raw.itemKey, priority = raw.priority,
         note = text(raw.note, 140), name = text(raw.name, 80), source = text(raw.source, 80),
         qualityId = wholeNumber(raw.qualityId) and raw.qualityId or nil,
+        instanceId = wholeNumber(raw.instanceId, 1) and raw.instanceId or nil, sources = #sources > 0 and sources or nil,
     }
+end
+
+-- Whether a wishlist item drops in this game instance: by the website's
+-- instanceId or a source's (contract 2). Older files say nothing (false).
+function Sync.DropsIn(item, instanceId)
+    instanceId = tonumber(instanceId)
+    if not isTable(item) or not instanceId then return false end
+    if item.instanceId == instanceId then return true end
+    for _, source in ipairs(isTable(item.sources) and item.sources or {}) do
+        if source.instanceId == instanceId then return true end
+    end
+    return false
 end
 
 local function character(raw, markets)
@@ -137,6 +162,10 @@ function Sync.Validate(inbox)
     end
     return {
         schemaVersion = SCHEMA_VERSION, digest = string.sub(inbox.digest, 1, 64), revision = inbox.revision, generatedAt = inbox.generatedAt,
+        -- Contract 2 (absent in older files): its version, and when the
+        -- bridge wrote the file (outside the digest).
+        contractVersion = wholeNumber(inbox.contractVersion, 1) and inbox.contractVersion or nil,
+        writtenAt = wholeNumber(inbox.writtenAt, 1) and inbox.writtenAt or nil,
         characters = characters,
         boe = { floorCopper = inbox.boe.floorCopper, maxAgeSeconds = inbox.boe.maxAgeSeconds, markets = markets },
     }
@@ -176,9 +205,18 @@ function Sync.Initialize()
     else
         inbox.receivedAt = serverTime()
         store.loot = inbox
-        -- The website has caught up with what was looted since the last
-        -- file: its list is the truth again.
-        store.lootAcquired = nil
+        -- The website's list is the truth again for everything it could
+        -- know: marks from before its content time go. An item received
+        -- after it (won just before this /reload, not yet synced) keeps
+        -- its mark, or it would alert again until the next file.
+        local kept = nil
+        for key, at in pairs(isTable(store.lootAcquired) and store.lootAcquired or {}) do
+            if tonumber(at) and at >= inbox.generatedAt then
+                kept = kept or {}
+                kept[key] = at
+            end
+        end
+        store.lootAcquired = kept
         result = "applied"
     end
     Sync.status = { result = result, reason = reason }
@@ -223,7 +261,10 @@ local function matchCharacter(loot, identity)
         local sameName = entryName == name
             or ((single or not string.find(entryName, " ", 1, true)) and firstWord(entryName) == firstWord(name))
         local sameRealm = realm == "" or entry.realm == "" or lower(entry.realm) == realm
-        if sameName and sameRealm then
+        -- A realm the website does not know is no licence to cross regions:
+        -- "Rook" in EU is not "Rook" in US.
+        local sameRegion = region == "" or entry.region == "" or lower(entry.region) == region
+        if sameName and sameRealm and sameRegion then
             found, count = entry, count + 1
         end
     end
@@ -328,12 +369,28 @@ function Sync.Status()
     if active and active.market then
         for _ in pairs(active.market.items) do watch = watch + 1 end
     end
+    local matchedCharacter = active and active.character or nil
+    local acquired = 0
+    for _, item in ipairs(matchedCharacter and matchedCharacter.wishlist.items or {}) do
+        if Sync.IsAcquired(item.itemKey) then acquired = acquired + 1 end
+    end
     return {
         result = Sync.status and Sync.status.result or "empty", reason = Sync.status and Sync.status.reason or nil,
         loaded = loot ~= nil, revision = loot and loot.revision or nil, generatedAt = loot and loot.generatedAt or nil,
         receivedAt = loot and loot.receivedAt or nil, characters = loot and #loot.characters or 0,
         matched = active ~= nil and active.matched == true, how = active and active.how or nil,
-        characterName = active and active.character and active.character.name or nil,
+        characterName = matchedCharacter and matchedCharacter.name or nil,
         wanted = active and active.count or 0, market = active and active.market and active.market.name or nil, watch = watch,
+        wishlistRevision = matchedCharacter and matchedCharacter.wishlist.revision or nil,
+        wishlistUpdatedAt = matchedCharacter and matchedCharacter.wishlist.updatedAt or nil, acquired = acquired,
+        writtenAt = loot and loot.writtenAt or nil, contractVersion = loot and loot.contractVersion or nil,
     }
+end
+
+-- The logged-in character's wishlist items ({ itemId, itemKey, priority,
+-- note, name, source, qualityId }), in the website's order; empty when
+-- none matched. Read only: the saved copy itself.
+function Sync.WishlistItems()
+    local active = Sync.Active()
+    return active and active.matched and active.character and active.character.wishlist.items or {}
 end
