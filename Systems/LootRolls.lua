@@ -45,6 +45,13 @@ local function plain(value)
     return value
 end
 
+-- A failed capture step is counted for /gw dungeon status (never raised).
+local function noteFailure(where, ok, message)
+    if ok then return end
+    local diagnostics = GW.DungeonDiagnostics
+    if diagnostics and type(diagnostics.NoteError) == "function" then pcall(diagnostics.NoteError, where, message) end
+end
+
 local function clock()
     return type(Globals.GetTime) == "function" and tonumber(Globals.GetTime()) or 0
 end
@@ -295,7 +302,7 @@ local function resolve(roll)
         attribution = source and "loot_window_single_source" or "unattributed",
         encounter = encounter and clock() - encounter.at <= WINDOW_SECONDS and
             { id = encounter.id, name = encounter.name, secondsSinceEnd = math.floor(clock() - encounter.at) } or nil }
-    pcall(publish, roll)
+    noteFailure("loot_roll", pcall(publish, roll))
 
     local alert = GW.LootAlerts.Evaluate(item)
     if alert and not roll.notified then
@@ -579,14 +586,16 @@ end
 function Rolls.OnLootMessage(message)
     local line = Rolls.ParseLootMessage(message)
     if line then
-        pcall(Rolls.NotifyWishlistChat, line)
+        local diagnostics = GW.DungeonDiagnostics
+        if diagnostics and type(diagnostics.NoteLootLine) == "function" then diagnostics.NoteLootLine() end
+        noteFailure("wishlist chat alert", pcall(Rolls.NotifyWishlistChat, line))
         local economic = GW.EconomicItemTelemetry
         if economic and type(economic.NoteItem) == "function" then
-            pcall(economic.NoteItem, { itemId = line.itemId, itemLink = line.link, name = string.match(line.link, "%[(.-)%]") })
+            noteFailure("item details", pcall(economic.NoteItem, { itemId = line.itemId, itemLink = line.link, name = string.match(line.link, "%[(.-)%]") }))
         end
         if line.kind == "won" and line.who == "other" then Rolls.NoteRollLost(line.itemKey) end
         if not line.pushed and GW.DungeonLoot and type(GW.DungeonLoot.RecordChat) == "function" then
-            pcall(GW.DungeonLoot.RecordChat, line)
+            noteFailure("dungeon_loot chat", pcall(GW.DungeonLoot.RecordChat, line))
         end
     end
     local won = Rolls.NoteLootMessage(message)
@@ -629,7 +638,8 @@ function Rolls:Initialize()
     end
     frame:SetScript("OnEvent", function(_, event, ...)
         -- A roll must never raise a Lua error into the middle of a fight.
-        pcall(Rolls.OnEvent, event, ...)
+        local ok, message = pcall(Rolls.OnEvent, event, ...)
+        if not ok then noteFailure("loot event " .. tostring(event), ok, message) end
     end)
     self.eventFrame = frame
 end

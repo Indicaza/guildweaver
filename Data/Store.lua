@@ -397,6 +397,10 @@ end
 local PRUNE_BATCH = 512
 local PRUNE_TARGET = MAX_TELEMETRY_STREAMS - PRUNE_BATCH
 local streamCount = nil
+-- This login's queue health, in memory only (/gw dungeon status): records
+-- the cap pushed out unsent, by event type, and what the bridge's
+-- acknowledgement file did at login.
+local queueHealth = { pruned = 0, prunedByType = {}, acks = nil }
 
 local BULK_EVENT_TYPES = { mob_loot = true, gathering_attempt = true }
 
@@ -452,17 +456,22 @@ local function pruneTelemetry(outbound)
         end
     end
     local removed = 0
+    local byType = queueHealth.prunedByType
     for key, record in pairs(outbound) do
         local rank = recordRank(record)
-        if rank < cutoff then
-            outbound[key] = nil
-            removed = removed + 1
-        elseif rank == cutoff and atCutoff > 0 then
-            outbound[key] = nil
+        local drop = rank < cutoff
+        if not drop and rank == cutoff and atCutoff > 0 then
+            drop = true
             atCutoff = atCutoff - 1
+        end
+        if drop then
+            outbound[key] = nil
             removed = removed + 1
+            local eventType = type(record.envelope) == "table" and record.envelope.eventType or "state"
+            byType[eventType] = (byType[eventType] or 0) + 1
         end
     end
+    queueHealth.pruned = queueHealth.pruned + removed
     streamCount = streamCount - removed
     local perf = GW.Perf
     if perf and perf.Count then
@@ -489,6 +498,7 @@ end
 local function dropAcknowledgedTelemetry()
     local acks = GW.BridgeAcks and GW.BridgeAcks.telemetry
     if type(acks) ~= "table" then
+        queueHealth.acks = nil
         return
     end
     local outbound = GuildweaverDB.sync.outbound.telemetry
@@ -497,8 +507,9 @@ local function dropAcknowledgedTelemetry()
     for _ in pairs(delivered) do
         deliveredCount = deliveredCount + 1
     end
-    local dropped = 0
+    local dropped, listed = 0, 0
     for streamKey, acknowledged in pairs(acks) do
+        listed = listed + 1
         local record = outbound[streamKey]
         if type(record) == "table" and type(acknowledged) == "string" and record.fingerprint == acknowledged then
             outbound[streamKey] = nil
@@ -516,6 +527,15 @@ local function dropAcknowledgedTelemetry()
             end
         end
     end
+    -- The acknowledgement file carries no time of its own: the last login
+    -- at which it confirmed something still queued here is kept (local
+    -- metadata, never sent).
+    local meta = GuildweaverDB.meta
+    if dropped > 0 and type(meta) == "table" and type(GetServerTime) == "function" then
+        local ok, now = pcall(GetServerTime)
+        meta.lastBridgeAck = { at = ok and tonumber(now) or nil, dropped = dropped }
+    end
+    queueHealth.acks = { listed = listed, dropped = dropped }
     local perf = GW.Perf
     if perf and perf.Count then
         perf.Count("telemetry_acknowledged_dropped", dropped)
@@ -939,6 +959,39 @@ function GW.Store.GetTelemetryStatus()
         count = #streams,
         limit = MAX_TELEMETRY_STREAMS,
         streams = streams,
+    }
+end
+
+-- What waits in the outbound queue and how it fared this login, without
+-- touching a record: { count, limit, byType = { [eventType or "state"] = n },
+-- pruned, prunedByType, acks = { listed, dropped } or nil (no
+-- acknowledgement file loaded), lastAck = { at, dropped } or nil, release,
+-- releaseReason }. On request only (/gw dungeon status).
+function GW.Store.QueueHealth()
+    local database = type(GuildweaverDB) == "table" and GuildweaverDB or {}
+    local outbound = type(database.sync) == "table" and type(database.sync.outbound) == "table" and database.sync.outbound.telemetry or nil
+    local byType, count = {}, 0
+    for _, record in pairs(type(outbound) == "table" and outbound or {}) do
+        count = count + 1
+        local eventType = type(record) == "table" and record.kind == "event" and type(record.envelope) == "table"
+            and record.envelope.eventType or "state"
+        byType[eventType] = (byType[eventType] or 0) + 1
+    end
+    local prunedByType = {}
+    for eventType, value in pairs(queueHealth.prunedByType) do prunedByType[eventType] = value end
+    local meta = type(database.meta) == "table" and database.meta or {}
+    local validation = type(meta.releaseValidation) == "table" and meta.releaseValidation or {}
+    local lastAck = type(meta.lastBridgeAck) == "table" and meta.lastBridgeAck or nil
+    return {
+        count = count,
+        limit = MAX_TELEMETRY_STREAMS,
+        byType = byType,
+        pruned = queueHealth.pruned,
+        prunedByType = prunedByType,
+        acks = queueHealth.acks and { listed = queueHealth.acks.listed, dropped = queueHealth.acks.dropped } or nil,
+        lastAck = lastAck and { at = tonumber(lastAck.at), dropped = tonumber(lastAck.dropped) } or nil,
+        release = database.gameRelease,
+        releaseReason = validation.reason,
     }
 end
 

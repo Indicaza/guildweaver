@@ -69,6 +69,18 @@ Run each once and keep the chat lines from `/gw dungeon bosses` (copy them into 
 - [ ] A dungeon not in the registry (e.g. The Stockade): still completes on a full clear as before.
 - [ ] Hover each boss frame: kills and the current fight show the boss name; bosses ahead show a name only if the client provided one, otherwise "Boss ahead". No question marks; no Lua errors (`/console scriptErrors 1`).
 
+## Dungeon collection check (any dungeon, `/gw dungeon status`)
+
+Off by default and only on request; paste the lines into the PR or an issue.
+
+- [ ] Before entering: no Lua error; "not in a dungeon or raid, and no run is open"; capture errors none.
+- [ ] Right after entering: the instance ID, difficulty and atlas name match; a run ID is shown; the wing resolves (or says not resolved) in a winged dungeon.
+- [ ] During a boss pull: "fighting <boss>" (the name may be missing: creature names are secret inside dungeons). After the kill: the boss in the killed list and "last event: <boss> killed".
+- [ ] After looting a boss and some trash: corpse counts by role move (or, with secret source GUIDs, the unattributed loot window count does); the queue shows `mob_loot`/`dungeon_loot`; a group member's loot line raises the chat count only for an uncommon or better item nobody here saw drop.
+- [ ] After a Need/Greed roll: the roll count moves; an item the client had not cached is listed under item details until its data arrives.
+- [ ] "New to our data" lists only uncommon or better items the atlas does not list for that creature (or, unattributed, for the dungeon). Check one against the Dungeon Guide.
+- [ ] After a /reload with the bridge running: "the bridge confirmed N of M listed record(s)" and a last confirmation time.
+
 ## Loot alerts (needs a group and a dungeon)
 
 The fake client cannot prove any of this: roll events, the roll frame's name and the sound ids are the real client's. Start with `/gw loot probe` and paste its lines into the PR or an issue.
