@@ -298,9 +298,10 @@ local function plainNonCreature(output)
 end
 
 -- Item slots no corpse could be named for (secret or missing source GUIDs,
--- quantities that do not add up), and why. Dungeon loot all the same.
+-- quantities that do not add up), and why, and which loot slot holds each.
+-- Dungeon loot all the same.
 local function unattributedItems(loot)
-    local items, byId, unreadable = {}, {}, true
+    local items, byId, slots, unreadable = {}, {}, {}, true
     for _, output in ipairs(loot.outputs) do
         if isItemSlot(output) and not plainNonCreature(output) then
             local attributed = false
@@ -311,6 +312,7 @@ local function unattributedItems(loot)
             end
             if not attributed then
                 if #(output.sources or {}) > 0 then unreadable = false end
+                if output.lootSlot then slots[output.lootSlot] = { itemId = output.itemId, quantity = output.quantity or 1 } end
                 local item = byId[output.itemId]
                 if item then
                     item.quantity = item.quantity + (output.quantity or 1)
@@ -323,7 +325,7 @@ local function unattributedItems(loot)
             end
         end
     end
-    return items, unreadable and "source_unreadable" or "source_incomplete"
+    return items, unreadable and "source_unreadable" or "source_incomplete", slots
 end
 
 local function fishingWindow()
@@ -419,10 +421,10 @@ function GW.MobLootCapture.CaptureNow()
     local dungeonLoot = GW.DungeonLoot
     local gathering = GW.GatheringTelemetry.GatheringWindowOpen and GW.GatheringTelemetry.GatheringWindowOpen()
     if inDungeon and dungeonLoot and type(dungeonLoot.RecordWindow) == "function" and not gathering and not fishingWindow() then
-        local items, reason = unattributedItems(loot)
+        local items, reason, slots = unattributedItems(loot)
         if #items > 0 then
             local ok, recorded = pcall(dungeonLoot.RecordWindow, items,
-                { reason = reason, slotCount = #loot.outputs, lootMethod = safe(Globals.GetLootMethod) })
+                { reason = reason, slotCount = #loot.outputs, lootMethod = safe(Globals.GetLootMethod), slots = slots })
             noteFailure("dungeon_loot window", ok, recorded)
             for id in pairs(ok and type(recorded) == "table" and recorded or {}) do fresh[id] = true end
         end

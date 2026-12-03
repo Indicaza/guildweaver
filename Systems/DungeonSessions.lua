@@ -1609,8 +1609,15 @@ end
 -- Public API ---------------------------------------------------------------------
 
 -- The open run's id while inside its instance, for loot observations.
+-- Loot can come before the delayed check that follows a loading screen (a
+-- /reload, a reconnect, a run back): inside an instance, that check runs
+-- now, so the loot still carries its run.
 function Sessions.Context()
     local run = currentRun()
+    if not (run and run.inside and not run.suspended) and readInstance() then
+        Sessions.Evaluate("loot")
+        run = currentRun()
+    end
     if run and run.inside and not run.suspended then
         return { runId = run.runId }
     end
