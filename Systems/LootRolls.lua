@@ -56,15 +56,21 @@ end
 -- One drop may be seen in a corpse window and offered in a later roll.
 -- Keep its roll-frame glow without playing the same toast and chime twice.
 local ALERT_JOIN_SECONDS = 12
+-- A loot line names a drop after its window or its roll: a master looter
+-- hands it out minutes later, a roll lasts a minute or more. An item already
+-- announced this long ago is that drop.
+local CHAT_JOIN_SECONDS = 600
 local MAX_RECENT_ALERTS = 64
 Rolls.windowAlerts = {}
 Rolls.rollAlerts = {}
+Rolls.chatAlerts = {}
+Rolls.CHAT_JOIN_SECONDS = CHAT_JOIN_SECONDS
 
-local function recent(map, key)
+local function recent(map, key, seconds)
     local at = map[key]
     local now = clock()
-    if at ~= nil and now >= at and now - at <= ALERT_JOIN_SECONDS then return true end
-    map[key] = nil
+    if at ~= nil and now >= at and now - at <= (seconds or ALERT_JOIN_SECONDS) then return true end
+    if at ~= nil and (now < at or now - at > CHAT_JOIN_SECONDS) then map[key] = nil end
     return false
 end
 
@@ -74,7 +80,7 @@ local function markRecent(map, key)
     if count >= MAX_RECENT_ALERTS then
         local now = clock()
         for saved, at in pairs(map) do
-            if now < at or now - at > ALERT_JOIN_SECONDS then map[saved] = nil end
+            if now < at or now - at > CHAT_JOIN_SECONDS then map[saved] = nil end
         end
         count = 0
         for _ in pairs(map) do count = count + 1 end
@@ -507,12 +513,73 @@ function Rolls.NoteRollLost(itemKey)
     return true
 end
 
+-- Whether this client saw a roll for the item recently: the loot line that
+-- follows it ("<player> won", "<player> receives loot") is that roll's drop.
+local function rolledRecently(itemKey)
+    local now = clock()
+    local function matches(roll)
+        return roll.item and roll.item.itemKey == itemKey and now >= roll.at and now - roll.at <= WIN_WINDOW_SECONDS + (roll.expiresAt - roll.at)
+    end
+    for _, roll in pairs(Rolls.active) do
+        if matches(roll) then return true end
+    end
+    for _, roll in ipairs(Rolls.ended) do
+        if matches(roll) then return true end
+    end
+    return false
+end
+
+local function itemIcon(itemId)
+    if type(Globals.GetItemInfoInstant) ~= "function" then return nil end
+    local ok, _, _, _, _, icon = pcall(Globals.GetItemInfoInstant, itemId)
+    return ok and plain(icon) or nil
+end
+
+-- Someone else in the group received a wishlisted item ("<player> receives
+-- loot: [item]", "<player> won: [item]"). This client may never have
+-- opened the corpse or seen a roll (round robin, master loot, a roll frame
+-- another add-on replaced): the drop is still announced, once. Not when a
+-- window, a roll or an earlier line here already announced it. Seeing it
+-- go to someone else never marks it acquired.
+function Rolls.NotifyWishlistChat(line)
+    if type(line) ~= "table" or line.who ~= "other" or line.pushed or type(line.itemKey) ~= "string" then return false end
+    local key = line.itemKey
+    if recent(Rolls.windowAlerts, key, CHAT_JOIN_SECONDS) or recent(Rolls.rollAlerts, key, CHAT_JOIN_SECONDS)
+        or recent(Rolls.chatAlerts, key, CHAT_JOIN_SECONDS) or rolledRecently(key) then
+        return false
+    end
+    local dungeonLoot = GW.DungeonLoot
+    local item = { itemId = line.itemId, itemKey = key, name = type(line.link) == "string" and string.match(line.link, "%[(.-)%]") or nil,
+        quality = dungeonLoot and dungeonLoot.LinkQuality and dungeonLoot.LinkQuality(line.link) or nil, texture = itemIcon(line.itemId),
+        quantity = line.quantity }
+    -- Binding is unknown from a chat line: only the wishlist can fire here.
+    local alert = GW.LootAlerts and GW.LootAlerts.Evaluate(item)
+    if not alert or alert.category ~= "wishlist" then return false end
+    markRecent(Rolls.chatAlerts, key)
+    local ui = GW.LootAlertUI
+    if ui and ui.Present then pcall(ui.Present, { item = item, alert = alert, lootWindow = true, chat = true }) end
+    if alert.sound then GW.LootAlerts.PlayChime() end
+    Rolls.stats.alerts = Rolls.stats.alerts + 1
+    return true
+end
+
+-- This character received an item ("You receive loot", "You receive item"):
+-- a wishlisted one stops alerting at once, however it came (a roll, a
+-- free-for-all or round-robin corpse, a master looter, a quest), until the
+-- website's next list. The same rule the roll win already followed.
+local function noteReceived(line)
+    if line.who ~= "self" or line.kind ~= "loot" then return end
+    local entry = GW.LootSync.WishlistEntry(line.itemId, line.itemKey)
+    if entry and not GW.LootSync.IsAcquired(entry.itemKey) then GW.LootSync.MarkAcquired(entry.itemKey) end
+end
+
 -- Every loot line: the item gets a definition, a roll someone else won is
 -- closed as not won, and in a dungeon a drop no window or roll here showed
 -- is reported as unattributed chat evidence (GW.DungeonLoot).
 function Rolls.OnLootMessage(message)
     local line = Rolls.ParseLootMessage(message)
     if line then
+        pcall(Rolls.NotifyWishlistChat, line)
         local economic = GW.EconomicItemTelemetry
         if economic and type(economic.NoteItem) == "function" then
             pcall(economic.NoteItem, { itemId = line.itemId, itemLink = line.link, name = string.match(line.link, "%[(.-)%]") })
@@ -522,7 +589,9 @@ function Rolls.OnLootMessage(message)
             pcall(GW.DungeonLoot.RecordChat, line)
         end
     end
-    return Rolls.NoteLootMessage(message)
+    local won = Rolls.NoteLootMessage(message)
+    if line then pcall(noteReceived, line) end
+    return won
 end
 
 -- Events ---------------------------------------------------------------------------------
