@@ -369,9 +369,9 @@ function Sync.Status()
     if active and active.market then
         for _ in pairs(active.market.items) do watch = watch + 1 end
     end
-    local character = active and active.character or nil
+    local matchedCharacter = active and active.character or nil
     local acquired = 0
-    for _, item in ipairs(character and character.wishlist.items or {}) do
+    for _, item in ipairs(matchedCharacter and matchedCharacter.wishlist.items or {}) do
         if Sync.IsAcquired(item.itemKey) then acquired = acquired + 1 end
     end
     return {
@@ -379,10 +379,10 @@ function Sync.Status()
         loaded = loot ~= nil, revision = loot and loot.revision or nil, generatedAt = loot and loot.generatedAt or nil,
         receivedAt = loot and loot.receivedAt or nil, characters = loot and #loot.characters or 0,
         matched = active ~= nil and active.matched == true, how = active and active.how or nil,
-        characterName = character and character.name or nil,
+        characterName = matchedCharacter and matchedCharacter.name or nil,
         wanted = active and active.count or 0, market = active and active.market and active.market.name or nil, watch = watch,
-        wishlistRevision = character and character.wishlist.revision or nil,
-        wishlistUpdatedAt = character and character.wishlist.updatedAt or nil, acquired = acquired,
+        wishlistRevision = matchedCharacter and matchedCharacter.wishlist.revision or nil,
+        wishlistUpdatedAt = matchedCharacter and matchedCharacter.wishlist.updatedAt or nil, acquired = acquired,
         writtenAt = loot and loot.writtenAt or nil, contractVersion = loot and loot.contractVersion or nil,
     }
 end
