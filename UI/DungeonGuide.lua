@@ -299,13 +299,47 @@ local function wantsCompare()
     return false
 end
 
+-- What the client draws while it still waits for the server to send an
+-- item's data (RETRIEVING_ITEM_INFO). The journal never shows it: its own
+-- facts stand in until the item arrives (Data/ItemTelemetry.lua refuses to
+-- capture such a render for the same reason).
+local RETRIEVING_FALLBACK = "retrieving item information"
+
+local function awaitsItemData(tooltip)
+    local G = Globals
+    local okName, name = pcall(tooltip.GetName, tooltip)
+    local line = okName and type(name) == "string" and G[name .. "TextLeft1"] or nil
+    if type(line) ~= "table" or type(line.GetText) ~= "function" then return false end
+    local ok, text = pcall(line.GetText, line)
+    if not ok or type(text) ~= "string" then return false end
+    local placeholder = G.RETRIEVING_ITEM_INFO
+    if type(placeholder) == "string" and placeholder ~= "" and text == placeholder then return true end
+    return text:lower():find(RETRIEVING_FALLBACK, 1, true) ~= nil
+end
+
+local function requestItemData(itemId)
+    local api = Globals.C_Item
+    if type(api) == "table" and type(api.RequestLoadItemDataByID) == "function" then
+        pcall(api.RequestLoadItemDataByID, itemId)
+    end
+end
+
 -- The client's own item tooltip (with Blizzard's comparison when shift is
 -- held or always-compare is on), with what the journal knows underneath.
+-- An item the client has not loaded yet shows the journal's name and facts
+-- instead of the placeholder, and its own tooltip once it arrives
+-- (GuideUI.OnItemInfoReceived).
 function GuideUI.ShowItemTooltip(owner, row)
     local tooltip = Globals.GameTooltip
     if not tooltip or type(tooltip.SetOwner) ~= "function" or not row or not row.itemId then return end
     GuideUI.AnchorTooltip(tooltip, owner)
     local shown = type(tooltip.SetHyperlink) == "function" and pcall(tooltip.SetHyperlink, tooltip, "item:" .. row.itemId)
+    GuideUI.awaitedItem = nil
+    if shown and awaitsItemData(tooltip) then
+        shown = false
+        GuideUI.awaitedItem = tonumber(row.itemId)
+        requestItemData(row.itemId)
+    end
     if not shown then
         pcall(tooltip.ClearLines, tooltip)
         local quality = QUALITY_RGB[(row.item and row.item.q) or 1] or QUALITY_RGB[1]
@@ -348,6 +382,7 @@ end
 
 function GuideUI.HideTooltip()
     GuideUI.hoveredItem = nil
+    GuideUI.awaitedItem = nil
     UI.HideTooltip()
     for _, name in ipairs({ "ShoppingTooltip1", "ShoppingTooltip2" }) do
         local compare = Globals[name]
@@ -360,6 +395,20 @@ end
 function GuideUI.OnModifierChanged()
     local hovered = GuideUI.hoveredItem
     if hovered and hovered.owner and (type(hovered.owner.IsMouseOver) ~= "function" or hovered.owner:IsMouseOver()) then
+        GuideUI.ShowItemTooltip(hovered.owner, hovered.row)
+    end
+end
+
+-- The item a shown tooltip waited for has arrived: the client's own
+-- tooltip takes the journal's stand-in's place. An item the server does not
+-- know (success false) keeps the stand-in.
+function GuideUI.OnItemInfoReceived(itemId, success)
+    local awaited = GuideUI.awaitedItem
+    if not awaited or tonumber(itemId) ~= awaited then return end
+    GuideUI.awaitedItem = nil
+    local hovered = GuideUI.hoveredItem
+    if success == false or not hovered or not hovered.row or tonumber(hovered.row.itemId) ~= awaited then return end
+    if hovered.owner and (type(hovered.owner.IsMouseOver) ~= "function" or hovered.owner:IsMouseOver()) then
         GuideUI.ShowItemTooltip(hovered.owner, hovered.row)
     end
 end
@@ -2545,18 +2594,22 @@ if hud then
     table.insert(hud.extraSections, hudSection)
 end
 
--- Events: instance changes, the end of combat, and shift over an item.
+-- Events: instance changes, the end of combat, shift over an item and the
+-- data of an item whose tooltip waits for it.
 -- Registered once at load; the handlers only touch an open window.
 local events = type(Globals.CreateFrame) == "function" and Globals.CreateFrame("Frame") or nil
 if events then
     events:RegisterEvent("PLAYER_ENTERING_WORLD")
     events:RegisterEvent("PLAYER_REGEN_ENABLED")
     events:RegisterEvent("MODIFIER_STATE_CHANGED")
-    events:SetScript("OnEvent", function(_, event)
+    events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+    events:SetScript("OnEvent", function(_, event, ...)
         if event == "PLAYER_REGEN_ENABLED" then
             GuideUI.OnCombatEnded()
         elseif event == "MODIFIER_STATE_CHANGED" then
             if GuideUI.hoveredItem then GuideUI.OnModifierChanged() end
+        elseif event == "GET_ITEM_INFO_RECEIVED" then
+            if GuideUI.awaitedItem then GuideUI.OnItemInfoReceived(...) end
         else
             GuideUI.OnInstanceChanged()
         end
