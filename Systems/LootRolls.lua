@@ -192,6 +192,42 @@ local function pinnedSource(itemId, inDungeon)
         roleBasis = role and "atlas_npc_id" or nil }
 end
 
+-- Saved rolls ----------------------------------------------------------------------------
+
+-- Rolls still waiting for their outcome, kept in SavedVariables: a roll
+-- lasts a minute or more, and one decided after a /reload or a reconnect
+-- is still closed as won or not won, under its own key.
+local MAX_SAVED_ROLLS = 20
+
+local function savedRolls()
+    local db = GW.Store and GW.Store.GetDatabase and GW.Store.GetDatabase()
+    if type(db) ~= "table" or type(db.meta) ~= "table" then return nil end
+    if type(db.meta.lootRollsOpen) ~= "table" then db.meta.lootRollsOpen = {} end
+    return db.meta.lootRollsOpen
+end
+
+local function savedRollLive(entry, now)
+    if type(entry) ~= "table" or type(entry.item) ~= "table" then return false end
+    local age = now - (tonumber(entry.startedAt) or 0)
+    return age >= 0 and age <= (tonumber(entry.seconds) or DEFAULT_ROLL_SECONDS) + WIN_WINDOW_SECONDS
+end
+
+local function saveRoll(roll)
+    local saved = savedRolls()
+    if not saved or not roll.key then return end
+    local now = serverTime()
+    local count = 0
+    for key, entry in pairs(saved) do
+        if savedRollLive(entry, now) then count = count + 1 else saved[key] = nil end
+    end
+    if roll.outcome ~= "offered" then
+        saved[roll.key] = nil
+    elseif saved[roll.key] or count < MAX_SAVED_ROLLS then
+        saved[roll.key] = { rollId = roll.rollId, startedAt = roll.startedAt, seconds = roll.expiresAt - roll.at, item = roll.item,
+            context = roll.context }
+    end
+end
+
 -- Telemetry ------------------------------------------------------------------------------
 
 -- One event stream per roll; a later outcome is a new revision of it.
@@ -213,7 +249,9 @@ local function publish(roll)
     local envelope = GW.TelemetryEnvelope.Build("loot_roll", payload, { capturedAt = roll.startedAt, characterId = snapshot.characterId,
         realm = snapshot.realm, region = snapshot.region, gameBuild = snapshot.gameBuild })
     if not envelope then return false end
-    return GW.Store.SetTelemetryEvent("loot_roll:" .. tostring(snapshot.characterId) .. ":" .. roll.key, envelope)
+    local changed = GW.Store.SetTelemetryEvent("loot_roll:" .. tostring(snapshot.characterId) .. ":" .. roll.key, envelope)
+    pcall(saveRoll, roll)
+    return changed
 end
 
 -- A newly observed item in a corpse-loot window. The caller supplies only
@@ -254,6 +292,27 @@ end
 local function remember(roll)
     table.insert(Rolls.ended, roll)
     while #Rolls.ended > MAX_ENDED do table.remove(Rolls.ended, 1) end
+end
+
+-- After a loading screen: the rolls saved before it that may still be
+-- decided, as ended rolls (their frames are gone).
+local function restoreRolls()
+    local saved = savedRolls()
+    if not saved then return end
+    local now, at = serverTime(), clock()
+    local known = {}
+    for _, roll in pairs(Rolls.active) do known[roll.key] = true end
+    for _, roll in ipairs(Rolls.ended) do known[roll.key] = true end
+    for key, entry in pairs(saved) do
+        if not savedRollLive(entry, now) then
+            saved[key] = nil
+        elseif not known[key] then
+            local started = at - (now - entry.startedAt)
+            remember({ rollId = entry.rollId, key = key, startedAt = entry.startedAt, at = started,
+                expiresAt = started + (tonumber(entry.seconds) or DEFAULT_ROLL_SECONDS), item = entry.item, context = entry.context,
+                outcome = "offered", endedAt = at, endReason = "reload", retries = 0 })
+        end
+    end
 end
 
 -- The roll is over or gone: its glow and toast go with it.
@@ -551,11 +610,16 @@ end
 function Rolls.NotifyWishlistChat(line)
     if type(line) ~= "table" or line.who ~= "other" or line.pushed or type(line.itemKey) ~= "string" then return false end
     local key = line.itemKey
+    local dungeonLoot = GW.DungeonLoot
     if recent(Rolls.windowAlerts, key, CHAT_JOIN_SECONDS) or recent(Rolls.rollAlerts, key, CHAT_JOIN_SECONDS)
         or recent(Rolls.chatAlerts, key, CHAT_JOIN_SECONDS) or rolledRecently(key) then
         return false
     end
-    local dungeonLoot = GW.DungeonLoot
+    -- Seen dropping here already (a window, a roll or a line; kept across a
+    -- /reload): that sighting was the announcement.
+    if dungeonLoot and type(dungeonLoot.RecentlySeen) == "function" and dungeonLoot.RecentlySeen(line.itemId, CHAT_JOIN_SECONDS) then
+        return false
+    end
     local item = { itemId = line.itemId, itemKey = key, name = type(line.link) == "string" and string.match(line.link, "%[(.-)%]") or nil,
         quality = dungeonLoot and dungeonLoot.LinkQuality and dungeonLoot.LinkQuality(line.link) or nil, texture = itemIcon(line.itemId),
         quantity = line.quantity }
@@ -625,6 +689,7 @@ function Rolls.OnEvent(event, ...)
         local ids = {}
         for rollId in pairs(Rolls.active) do table.insert(ids, rollId) end
         for _, rollId in ipairs(ids) do Rolls.End(rollId, "world") end
+        restoreRolls()
     end
 end
 

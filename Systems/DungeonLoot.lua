@@ -57,10 +57,6 @@ local function serverTime()
     return tonumber(call(Globals.GetServerTime)) or 0
 end
 
-local function clock()
-    return tonumber(call(Globals.GetTime)) or 0
-end
-
 -- The instance, as the client names it, when it is a dungeon or raid.
 function Loot.Instance()
     if type(Globals.GetInstanceInfo) ~= "function" then return nil end
@@ -83,30 +79,6 @@ local function dungeonRun()
     return sessions and type(sessions.Context) == "function" and sessions.Context() or nil
 end
 
--- Sightings ------------------------------------------------------------------------------
-
-Loot.sightings = Loot.sightings or {}
-Loot.sightingCount = Loot.sightingCount or 0
-
--- Any collector that saw an item drop (a corpse window, a roll) says so.
-function Loot.NoteSighting(itemId)
-    itemId = tonumber(itemId)
-    if not itemId then return end
-    if Loot.sightings[itemId] == nil then
-        if Loot.sightingCount >= MAX_SIGHTINGS then
-            Loot.sightings, Loot.sightingCount = {}, 0
-        end
-        Loot.sightingCount = Loot.sightingCount + 1
-    end
-    Loot.sightings[itemId] = clock()
-end
-
-function Loot.RecentlySeen(itemId, seconds)
-    local at = Loot.sightings[tonumber(itemId) or 0]
-    local now = clock()
-    return at ~= nil and now >= at and now - at <= (seconds or SIGHTING_SECONDS)
-end
-
 -- Saved windows --------------------------------------------------------------------------
 
 local function store()
@@ -118,6 +90,49 @@ local function store()
         db.meta.dungeonLootSeen = saved
     end
     return saved
+end
+
+-- Sightings ------------------------------------------------------------------------------
+
+-- When each item was last seen dropping here (server time), kept with the
+-- windows so a loot line that arrives after a /reload (a roll decided, a
+-- master looter handing out) is still known as that drop.
+Loot.sightings = Loot.sightings or {}
+
+local function sightingStore()
+    local saved = store()
+    if not saved then return Loot.sightings end
+    if type(saved.sightings) ~= "table" then saved.sightings = {} end
+    return saved.sightings
+end
+
+-- Any collector that saw an item drop (a corpse window, a roll) says so.
+function Loot.NoteSighting(itemId)
+    itemId = tonumber(itemId)
+    if not itemId then return end
+    local sightings = sightingStore()
+    local now = serverTime()
+    if sightings[itemId] == nil then
+        local count = 0
+        for _ in pairs(sightings) do count = count + 1 end
+        if count >= MAX_SIGHTINGS then
+            for id, at in pairs(sightings) do
+                if type(at) ~= "number" or now < at or now - at > SIGHTING_SECONDS then sightings[id] = nil end
+            end
+            count = 0
+            for _ in pairs(sightings) do count = count + 1 end
+            if count >= MAX_SIGHTINGS then
+                for id in pairs(sightings) do sightings[id] = nil end
+            end
+        end
+    end
+    sightings[itemId] = now
+end
+
+function Loot.RecentlySeen(itemId, seconds)
+    local at = tonumber(sightingStore()[tonumber(itemId) or 0])
+    local now = serverTime()
+    return at ~= nil and now >= at and now - at <= (seconds or SIGHTING_SECONDS)
 end
 
 local function scopeOf(instance, run)
@@ -135,7 +150,9 @@ local function prune(saved, now)
     saved.windows = kept
 end
 
--- Whether every item is in one window already recorded for this scope.
+-- The window already recorded for this scope that still holds every item,
+-- if any. A saved window holds what is left on its corpse: looted slots
+-- leave it (Loot.SlotCleared), and an emptied one is gone.
 local function reopened(saved, scope, items)
     for _, window in ipairs(saved.windows) do
         if window.scope == scope and type(window.items) == "table" then
@@ -144,11 +161,15 @@ local function reopened(saved, scope, items)
                 local quantity = tonumber(window.items[item.itemId])
                 if not quantity or item.quantity > quantity then inside = false break end
             end
-            if inside then return true end
+            if inside then return window end
         end
     end
-    return false
+    return nil
 end
+
+-- The loot window open now, when it was recorded (or recognised) here: its
+-- saved window and which slot holds which of its items.
+local openWindow = nil
 
 local function publish(identity, observationId, payload, capturedAt)
     local envelope = GW.TelemetryEnvelope and GW.TelemetryEnvelope.Build("dungeon_loot", payload, { capturedAt = capturedAt,
@@ -164,7 +185,8 @@ end
 
 -- items: { itemId, name, qualityId, iconFileDataId, quantity, isQuestItem }
 -- from one loot window, none of them tied to a corpse. info: { reason
--- ("source_unreadable" or "source_incomplete"), slotCount, lootMethod }.
+-- ("source_unreadable" or "source_incomplete"), slotCount, lootMethod,
+-- slots = { [lootSlot] = { itemId, quantity } } for those items }.
 -- Returns the set of item IDs reported, or nil (not a dungeon, nothing to
 -- report, or this window again).
 function Loot.RecordWindow(items, info)
@@ -178,8 +200,13 @@ function Loot.RecordWindow(items, info)
     prune(saved, now)
     local run = dungeonRun()
     local scope = scopeOf(instance, run)
-    if reopened(saved, scope, items) then return nil end
     info = type(info) == "table" and info or {}
+    local slots = type(info.slots) == "table" and info.slots or {}
+    local known = reopened(saved, scope, items)
+    if known then
+        openWindow = { window = known, slots = slots }
+        return nil
+    end
     local outputs, fresh, quantities = {}, {}, {}
     for _, item in ipairs(items) do
         table.insert(outputs, { itemId = item.itemId, name = item.name, qualityId = item.qualityId, iconFileDataId = item.iconFileDataId,
@@ -199,10 +226,55 @@ function Loot.RecordWindow(items, info)
             partialReason = "unattributed", slotCount = info.slotCount, observedAt = now },
     }, now)
     if not ok then return nil end
-    table.insert(saved.windows, { at = now, scope = scope, items = quantities })
+    local window = { at = now, scope = scope, items = quantities }
+    table.insert(saved.windows, window)
+    openWindow = { window = window, slots = slots }
     for itemId in pairs(fresh) do Loot.NoteSighting(itemId) end
     if run and GW.DungeonSessions.NoteLoot then pcall(GW.DungeonSessions.NoteLoot) end
     return fresh
+end
+
+-- LOOT_SLOT_CLEARED: an item left the open window (this character or
+-- another took it). What is still on the corpse stays known, so a reopened
+-- window is recognised; a corpse emptied cannot be opened again, so the
+-- next window holding the same items (one more Linen Cloth from the next
+-- Defias) is another drop.
+function Loot.SlotCleared(slot)
+    local open = openWindow
+    slot = tonumber(slot)
+    local taken = open and slot and open.slots[slot] or nil
+    if not taken then return end
+    open.slots[slot] = nil
+    local items = open.window.items
+    local left = (tonumber(items[taken.itemId]) or 0) - (tonumber(taken.quantity) or 1)
+    items[taken.itemId] = left > 0 and left or nil
+    if next(items) == nil then
+        local saved = store()
+        for index, window in ipairs(saved and saved.windows or {}) do
+            if window == open.window then
+                table.remove(saved.windows, index)
+                break
+            end
+        end
+        openWindow = nil
+    end
+end
+
+function Loot.WindowClosed()
+    openWindow = nil
+end
+
+if type(Globals.CreateFrame) == "function" then
+    local frame = Globals.CreateFrame("Frame")
+    pcall(frame.RegisterEvent, frame, "LOOT_SLOT_CLEARED")
+    pcall(frame.RegisterEvent, frame, "LOOT_CLOSED")
+    frame:SetScript("OnEvent", function(_, event, slot)
+        if event == "LOOT_SLOT_CLEARED" then
+            pcall(Loot.SlotCleared, slot)
+        else
+            Loot.WindowClosed()
+        end
+    end)
 end
 
 -- Chat -----------------------------------------------------------------------------------
