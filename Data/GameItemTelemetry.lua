@@ -53,6 +53,14 @@ function GW.GameItemTelemetry.Publish(itemId)
     return changed
 end
 
+-- How many base definitions wait for the client's item data (read-only,
+-- for /gw dungeon status).
+function GW.GameItemTelemetry.PendingCount()
+    local count = 0
+    for _ in pairs(pending) do count = count + 1 end
+    return count
+end
+
 if type(Globals.CreateFrame) == "function" then
     local frame = Globals.CreateFrame("Frame")
     pcall(frame.RegisterEvent, frame, "GET_ITEM_INFO_RECEIVED")

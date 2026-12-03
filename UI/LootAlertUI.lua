@@ -211,6 +211,9 @@ function Notice:Layout()
             Theme.Tint(row.name, qualityColor(entry.item.quality))
             local title, detail = GW.LootAlerts.Describe(entry.alert)
             if entry.lootWindow and entry.alert.category == "wishlist" then title = "Wishlist drop" end
+            -- Seen in a loot line: it went to someone else in the group.
+            if entry.chat then detail = "Looted by a group member" .. (detail and detail ~= "" and (" \194\183 " .. detail) or "") end
+            if entry.test then detail = "Test alert" .. (detail and detail ~= "" and (" \194\183 " .. detail) or "") end
             row.reason:SetText(Theme.Colorize(title or "", color) .. (detail and detail ~= "" and ("  " .. detail) or ""))
             row.text = (title or "") .. (detail and detail ~= "" and (" | " .. detail) or "")
             row:Show()

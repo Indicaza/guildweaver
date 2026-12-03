@@ -65,6 +65,7 @@ Systems/LootSync.lua
 Systems/LootAlerts.lua
 Systems/LootRolls.lua
 Systems/LootJournal.lua
+Systems/DungeonDiagnostics.lua
 Systems/Quests.lua
 Systems/DungeonGuide.lua
 Systems/DungeonCatalog.lua
