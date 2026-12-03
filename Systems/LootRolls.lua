@@ -421,13 +421,13 @@ function Rolls.CompileLootFormat(format)
     while index <= #format do
         local char = string.sub(format, index, index)
         if char == "%" then
-            local argument, kind, after = string.match(format, "^%%(%d)%$([sd])()", index)
-            if not kind then kind, after = string.match(format, "^%%([sd])()", index) end
+            local argument, kind, nextIndex = string.match(format, "^%%(%d)%$([sd])()", index)
+            if not kind then kind, nextIndex = string.match(format, "^%%([sd])()", index) end
             if kind then
                 position = position + 1
                 table.insert(order, { argument = tonumber(argument) or position, kind = kind })
                 table.insert(parts, kind == "d" and "(%d+)" or "(.-)")
-                index = after
+                index = nextIndex
             else
                 -- "%%" is a literal percent sign.
                 table.insert(parts, "%%")
