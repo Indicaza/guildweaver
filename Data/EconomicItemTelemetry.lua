@@ -421,6 +421,54 @@ local function catalogCandidate(itemId)
     return true
 end
 
+-- An item seen without a loot slot or bag slot to read: a Need/Greed roll,
+-- a chat loot line. Its link is all there is, and that is enough: the base
+-- definition and the full one are built from it on the work queue (never in
+-- the event, paused in combat), and an item the client has not cached yet is
+-- requested and finished when GET_ITEM_INFO_RECEIVED/ITEM_DATA_LOAD_RESULT
+-- arrives. Nothing waits for the player to hover it. Returns whether work
+-- was queued.
+local MAX_HELD_SEEN = 64
+local heldSeen = {}
+local heldSeenCount = 0
+
+function GW.EconomicItemTelemetry.NoteItem(output, combatOver)
+    local itemId = type(output) == "table" and tonumber(output.itemId) or nil
+    if not itemId or itemId <= 0 then
+        return false
+    end
+    -- In combat a roll or a loot line costs a table write: the items wait,
+    -- unqueued, for the fight to end (PLAYER_REGEN_ENABLED).
+    local queue = GW.WorkQueue
+    if not combatOver and type(queue) == "table" and type(queue.InCombat) == "function" and queue.InCombat() then
+        if heldSeen[itemId] == nil and heldSeenCount < MAX_HELD_SEEN and not knownComplete(itemId) then
+            heldSeen[itemId] = pendingOutput(output)
+            heldSeenCount = heldSeenCount + 1
+        end
+        return false
+    end
+    publishGameItem(itemId)
+    if not catalogCandidate(itemId) then
+        return false
+    end
+    local pending = pendingOutput(output)
+    defer("item_definition:seen:" .. tostring(itemId), function()
+        if not knownComplete(itemId) then
+            pcall(GW.EconomicItemTelemetry.Publish, pending)
+        end
+    end)
+    return true
+end
+
+local function releaseHeldSeen()
+    local held = heldSeen
+    heldSeen, heldSeenCount = {}, 0
+    for _, output in pairs(held) do
+        GW.EconomicItemTelemetry.NoteItem(output, true)
+    end
+end
+GW.EconomicItemTelemetry.ReleaseHeldItems = releaseHeldSeen
+
 local function slotHolds(bagId, slot, itemId)
     local container = Globals.C_Container
     if type(container) == "table" and type(container.GetContainerItemInfo) == "function" then
@@ -505,7 +553,12 @@ if type(CreateFrame) == "function" then
         pcall(frame.RegisterEvent, frame, "GET_ITEM_INFO_RECEIVED")
         pcall(frame.RegisterEvent, frame, "ITEM_DATA_LOAD_RESULT")
         pcall(frame.RegisterEvent, frame, "LOOT_CLOSED")
+        pcall(frame.RegisterEvent, frame, "PLAYER_REGEN_ENABLED")
         frame:SetScript("OnEvent", function(_, event, itemId, success)
+            if event == "PLAYER_REGEN_ENABLED" then
+                if heldSeenCount > 0 then pcall(releaseHeldSeen) end
+                return
+            end
             if event == "LOOT_CLOSED" then
                 lastNotedLoot = nil
                 return

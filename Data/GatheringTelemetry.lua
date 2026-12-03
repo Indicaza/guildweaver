@@ -404,7 +404,16 @@ if type(Globals.CreateFrame) == "function" then
     for _, event in ipairs({ "LOOT_READY", "LOOT_OPENED", "LOOT_SLOT_CLEARED", "LOOT_SLOT_CHANGED", "LOOT_CLOSED" }) do
         pcall(frame.RegisterEvent, frame, event)
     end
-    frame:SetScript("OnEvent", GW.GatheringTelemetry.InvalidateLoot)
+    frame:SetScript("OnEvent", function(_, event)
+        GW.GatheringTelemetry.InvalidateLoot()
+        if event == "LOOT_CLOSED" then GW.GatheringTelemetry.gatheringWindowOpen = nil end
+    end)
+end
+
+-- Whether the open loot window was recorded as a gathering window (herbs,
+-- ore, skins, a catch): its slots are no creature's or dungeon's loot.
+function GW.GatheringTelemetry.GatheringWindowOpen()
+    return GW.GatheringTelemetry.gatheringWindowOpen == true
 end
 
 local function observationId(snapshot, payload, capturedAt)
@@ -537,6 +546,9 @@ local function publishGathering(pending, discipline, sourceKind, options)
         payload.capture.castObserved = false
     end
 
+    -- The window is a gathering window until it closes: corpse and dungeon
+    -- loot collectors leave it alone, even on its later loot events.
+    GW.GatheringTelemetry.gatheringWindowOpen = true
     return publishEvent("gathering_loot", snapshot, payload, serverTime())
 end
 

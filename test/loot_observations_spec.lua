@@ -115,7 +115,7 @@ equal(report(BOSS5).envelope.payload.capture.inspection, "complete")
 
 -- 7. No names or player data in the payload's capture block.
 for key in pairs(report(BOSS5).envelope.payload.capture) do
-    assert(({ attribution = true, visibility = true, yieldBasis = true, inspection = true, partialReason = true, slotCount = true })[key], "capture field " .. key)
+    assert(({ attribution = true, visibility = true, yieldBasis = true, inspection = true, partialReason = true, slotCount = true, observedAt = true })[key], "capture field " .. key)
 end
 
 print("loot observations spec passed")
