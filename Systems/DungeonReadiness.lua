@@ -26,6 +26,8 @@ local R = GW.DungeonReadiness
 R.QUEST_STATES = { "completed", "accepted", "available", "prerequisites", "ineligible", "unknown" }
 local RELEVANCE = { d = "dungeon", o = "optional", p = "prerequisite", r = "repeatable", u = "unknown" }
 local FACTIONS = { A = "alliance", H = "horde", B = "both" }
+-- Where the catalog's evidence puts a quest in this dungeon (nil: no evidence, not known).
+local INSIDE = { i = "objectives", g = "giver" }
 
 local cache = { data = nil, quests = {} }
 
@@ -99,7 +101,10 @@ function R.Quest(questId)
     return quest
 end
 
--- A dungeon's (or wing's) catalog: { curated, entries = { { quest, relevance, wing } } }.
+-- A dungeon's (or wing's) catalog: { curated, entries = { { quest, relevance, wing, inside } } }.
+-- inside: "objectives" when AzerothCore evidence puts an objective (a
+-- creature, an object or a drop) in this instance, "giver" when only its
+-- giver is there, nil when there is no evidence (not known, never "outside").
 -- A wing's key leaves out quests attributed to a sibling wing. Nil when the
 -- catalog has no entry for the dungeon.
 function R.Catalog(guideId)
@@ -114,9 +119,10 @@ function R.Catalog(guideId)
     local relevance = row[3] or ""
     for position, questId in ipairs(row[2] or {}) do
         local wing = row[4] and row[4][position] or nil
+        local inside = INSIDE[string.sub(row[5] or "", position, position)]
         local quest = R.Quest(questId)
         if quest and (not wingKey or not wing or wing == wingKey) then
-            table.insert(entries, { quest = quest, relevance = RELEVANCE[string.sub(relevance, position, position)] or "unknown", wing = wing })
+            table.insert(entries, { quest = quest, relevance = RELEVANCE[string.sub(relevance, position, position)] or "unknown", wing = wing, inside = inside })
         end
     end
     return { curated = row[1] == true, entries = entries, instanceId = instanceId, wingKey = wingKey }
@@ -244,7 +250,7 @@ function R.Evaluate(entries, state, wingKey)
     for _, entry in ipairs(entries or {}) do
         if entry.relevance ~= "zone" and (not wingKey or not entry.wing or entry.wing == wingKey) then
             local questState, reasons = R.QuestState(entry.quest, state)
-            local row = { quest = entry.quest, relevance = entry.relevance, wing = entry.wing, state = questState, reasons = reasons }
+            local row = { quest = entry.quest, relevance = entry.relevance, wing = entry.wing, inside = entry.inside, state = questState, reasons = reasons }
             table.insert(rows, row)
             if groups[entry.relevance] then table.insert(groups[entry.relevance], row) end
             if entry.relevance == "dungeon" and questState ~= "ineligible" then table.insert(required, row) end

@@ -63,6 +63,12 @@ local function installClient()
             for _, entry in ipairs(world.log) do if entry.id == id then return entry.complete == true end end
             return false
         end
+        if world.pushApi == "modern" then
+            modern.IsPushableQuest = function(id)
+                count("IsPushableQuest")
+                return world.pushable and world.pushable[id]
+            end
+        end
     end
     _G.C_QuestLog = next(modern) and modern or nil
     _G.GetQuestsCompleted = world.whole == "classic" and function()
@@ -80,6 +86,23 @@ local function installClient()
         end
     else
         _G.GetNumQuestLogEntries, _G.GetQuestLogTitle = nil, nil
+    end
+    if world.pushApi == "classic" then
+        -- The classic client answers for the selected entry only.
+        world.selected = world.selected or 0
+        _G.GetQuestLogSelection = function() return world.selected end
+        _G.SelectQuestLogEntry = function(index)
+            count("SelectQuestLogEntry")
+            world.selected = index
+        end
+        _G.GetQuestLogPushable = function()
+            local entry = world.log[world.selected]
+            local value = entry and entry.id and world.pushable and world.pushable[entry.id]
+            if value == nil then return nil end
+            return value and 1 or nil
+        end
+    else
+        _G.GetQuestLogSelection, _G.SelectQuestLogEntry, _G.GetQuestLogPushable = nil, nil, nil
     end
     _G.UnitFactionGroup = function() return world.faction or "Alliance", world.faction or "Alliance" end
 end
@@ -392,6 +415,38 @@ do
     equal(otherKey, "quest_state:" .. other.envelope.characterId, "keyed by its own id")
     truthy(other.envelope.characterId ~= record.envelope.characterId, "a different character id")
     equal(Env.telemetry()[key].revision, revision, "the first character's state is untouched")
+end
+
+-- Whether a logged quest can be shared: the game's own answer, for the journal only ----------
+do
+    -- Modern client: C_QuestLog.IsPushableQuest per quest.
+    local env, addon = boot({ pushApi = "modern", pushable = { [168] = true, [2040] = false } })
+    logLoaded(env)
+    local state = addon.CharacterQuests.State()
+    equal(state.questLog.pushable[168], true, "the game says it can be shared")
+    equal(state.questLog.pushable[2040], false, "the game says it cannot")
+    local record = stream(env)
+    for _, entry in ipairs(record.envelope.payload.questLog.entries) do
+        equal(entry.pushable, nil, "not sent: the quest_state contract has no such field")
+    end
+
+    -- Classic client: SelectQuestLogEntry + GetQuestLogPushable, selection put back, each quest asked once.
+    local env2, addon2 = boot({ logApi = "classic", pushApi = "classic", selected = 3, pushable = { [168] = true } })
+    logLoaded(env2)
+    local classic = addon2.CharacterQuests.State()
+    equal(classic.questLog.coverage, "full")
+    equal(classic.questLog.pushable[168], true, "classic: selected and asked")
+    equal(classic.questLog.pushable[2040], false, "classic: nil from GetQuestLogPushable is a no")
+    equal(world.selected, 3, "the player's selection is put back")
+    local selects = calls.SelectQuestLogEntry or 0
+    truthy(selects >= 3, "two entries asked, then the selection restored")
+    logLoaded(env2)
+    equal(calls.SelectQuestLogEntry or 0, selects, "a later log update selects nothing: each quest is asked once a session")
+
+    -- No API: not known, never assumed.
+    local env3, addon3 = boot({ logApi = "classic" })
+    logLoaded(env3)
+    equal(next(addon3.CharacterQuests.State().questLog.pushable), nil, "no client answer: nothing claimed")
 end
 
 print("character quests spec passed")

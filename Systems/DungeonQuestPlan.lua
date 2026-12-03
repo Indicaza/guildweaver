@@ -563,6 +563,14 @@ function P.MapConfirmed(record)
     return ok and type(info) == "table" and info.name == record.zoneName or false
 end
 
+-- Is the player on this UiMap (the client's own answer)? False when it cannot say.
+function P.PlayerOnMap(mapId)
+    local maps = Globals.C_Map
+    if type(maps) ~= "table" then return false end
+    local ok, current = call(maps.GetBestMapForUnit, "player")
+    return ok and current == mapId or false
+end
+
 function P.WaypointText(record)
     return (record.target and (record.target .. ", ") or "") .. (record.zoneName or "?") .. " " .. coordinates(record.x, record.y)
 end
@@ -578,6 +586,15 @@ function P.SetWaypoint(record)
     if type(tomtom) == "table" and type(tomtom.AddWaypoint) == "function" then
         if tomtomHandle and type(tomtom.RemoveWaypoint) == "function" then pcall(tomtom.RemoveWaypoint, tomtom, tomtomHandle) end
         local ok, handle = pcall(tomtom.AddWaypoint, tomtom, record.mapId, x, y, { title = record.target or record.zoneName, from = "Guildweaver" })
+        if ok then
+            tomtomHandle = handle
+            return "tomtom", text
+        end
+    elseif type(tomtom) == "table" and type(tomtom.AddWaypointToCurrentZone) == "function" and P.PlayerOnMap(record.mapId) then
+        -- A TomTom without AddWaypoint: only the zone the player stands in,
+        -- with coordinates in percent.
+        if tomtomHandle and type(tomtom.RemoveWaypoint) == "function" then pcall(tomtom.RemoveWaypoint, tomtom, tomtomHandle) end
+        local ok, handle = pcall(tomtom.AddWaypointToCurrentZone, tomtom, record.x / 10, record.y / 10, record.target or record.zoneName)
         if ok then
             tomtomHandle = handle
             return "tomtom", text
