@@ -27,6 +27,13 @@ local function safe(fn, ...)
     return value
 end
 
+-- A failed capture step is counted for /gw dungeon status (never raised).
+local function noteFailure(where, ok, message)
+    if ok then return end
+    local diagnostics = GW.DungeonDiagnostics
+    if diagnostics and type(diagnostics.NoteError) == "function" then pcall(diagnostics.NoteError, where, message) end
+end
+
 local function elapsed()
     return tonumber(safe(Globals.GetTime)) or 0
 end
@@ -416,6 +423,7 @@ function GW.MobLootCapture.CaptureNow()
         if #items > 0 then
             local ok, recorded = pcall(dungeonLoot.RecordWindow, items,
                 { reason = reason, slotCount = #loot.outputs, lootMethod = safe(Globals.GetLootMethod) })
+            noteFailure("dungeon_loot window", ok, recorded)
             for id in pairs(ok and type(recorded) == "table" and recorded or {}) do fresh[id] = true end
         end
     end
@@ -492,7 +500,10 @@ function GW.MobLootCapture:Initialize()
         elseif event == "NAME_PLATE_UNIT_ADDED" then rememberUnit(unit)
         elseif event == "INSTANCE_ENCOUNTER_ENGAGE_UNIT" then
             for index = 1, 5 do rememberUnit("boss" .. index) end
-        else rememberUnit("target"); rememberUnit("mouseover"); pcall(GW.MobLootCapture.Capture) end
+        else
+            rememberUnit("target"); rememberUnit("mouseover")
+            noteFailure("mob_loot", pcall(GW.MobLootCapture.Capture))
+        end
     end)
     self.eventFrame = frame
 end

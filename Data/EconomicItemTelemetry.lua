@@ -469,6 +469,23 @@ local function releaseHeldSeen()
 end
 GW.EconomicItemTelemetry.ReleaseHeldItems = releaseHeldSeen
 
+-- Read-only counts of items still waiting for their full definition (for
+-- /gw dungeon status): awaiting = rendered without a complete tooltip and
+-- waiting for item data; held = seen in combat, queued once it ends;
+-- lootQueue = looted, waiting for a work-queue step. ids: the awaiting ones,
+-- sorted, at most `limit` (default 10).
+function GW.EconomicItemTelemetry.PendingSummary(limit)
+    local ids, awaiting = {}, 0
+    for itemId in pairs(pendingItems) do
+        awaiting = awaiting + 1
+        table.insert(ids, itemId)
+    end
+    table.sort(ids)
+    local cap = tonumber(limit) or 10
+    while #ids > cap do table.remove(ids) end
+    return { awaiting = awaiting, held = heldSeenCount, lootQueue = #lootPending, ids = ids }
+end
+
 local function slotHolds(bagId, slot, itemId)
     local container = Globals.C_Container
     if type(container) == "table" and type(container.GetContainerItemInfo) == "function" then
