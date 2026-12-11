@@ -112,6 +112,9 @@ function Env.new(options)
     env.reloads = 0
     env.inCombat = false
     env.printed = {}
+    -- The client's combat log switch (/combatlog) and CVars.
+    env.combatLogging = false
+    env.cvars = { advancedCombatLogging = "0" }
     env.items = defaultItems()
     env.uncached = {}
     env.money = 1234567
@@ -481,6 +484,14 @@ function Env.install(env)
     G.SlashCmdList = {}
     G.ReloadUI = function() env.reloads = env.reloads + 1 end
     G.InCombatLockdown = function() return env.inCombat end
+    api("LoggingCombat", function(on)
+        if on ~= nil then env.combatLogging = on == true end
+        return env.combatLogging
+    end)
+    G.C_CVar = {
+        GetCVar = env:api("GetCVar", function(name) return env.cvars[name] end),
+        SetCVar = env:api("SetCVar", function(name, value) env.cvars[name] = tostring(value); return true end),
+    }
     G.debugprofilestop = function()
         if env.realClock then
             return env.cpu + os.clock() * 1000

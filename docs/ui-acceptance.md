@@ -37,6 +37,7 @@ scale** (Options → Graphics/Interface → UI Scale around 0.65–0.75, or
 - [ ] Farming: Start timed run → "Timing a run", the clock counts while open; Stop & save run → chat confirms. After some fishing, the fishing numbers fill in.
 - [ ] Sync & Data: the waiting-update count and session start time look right. "Sync now" asks once ("Reload to sync"), the second click reloads. In combat the button is disabled. Advanced → Show reveals the diagnostic buttons; each prints to chat.
 - [ ] Settings: every toggle flips and stays flipped after `/reload`.
+- [ ] Settings → Record combat logs for Combat Lab: the title is not cut off, the note under it does not reach the loot alerts at the minimum window size, and with it on a new `Logs/WoWCombatLog-*.txt` appears after a fight (or one chat line asks for `/combatlog`).
 
 ## Dungeon HUD
 

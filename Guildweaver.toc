@@ -44,6 +44,7 @@ Systems/ProfessionCapture.lua
 Data/CaptureIntegrity.lua
 Systems/CharacterStatEvents.lua
 Systems/SessionCapture.lua
+Systems/CombatLogging.lua
 Systems/FarmingSessions.lua
 Data/DungeonBosses.lua
 Data/DungeonAtlas.generated.lua
