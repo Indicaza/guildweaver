@@ -25,7 +25,12 @@ _G.GetInstanceInfo = function() return "Deadmines", "party", 1, "Normal", 5, 0, 
 _G.C_Map = { GetBestMapForUnit = function() return 1429 end,
     GetPlayerMapPosition = function() return { x = 0, y = 1 } end }
 _G.CreateFrame = function()
-    frame = { RegisterEvent = function() end, SetScript = function(self, _, fn) self.onEvent = fn end }
+    -- As on Forever: the combat log cannot be registered.
+    frame = { RegisterEvent = function(_, event)
+        if event == "COMBAT_LOG_EVENT_UNFILTERED" then error("ADDON_ACTION_FORBIDDEN: COMBAT_LOG_EVENT_UNFILTERED") end
+        frame.registered = frame.registered or {}
+        frame.registered[event] = true
+    end, SetScript = function(self, _, fn) self.onEvent = fn end }
     return frame
 end
 local GW = { version = "test" }
@@ -41,6 +46,8 @@ GW.LootRolls = {
     end,
 }
 assert(loadfile("Systems/MobLootCapture.lua"))("Guildweaver", GW)
+equal(frame.registered.LOOT_OPENED, true, "loot windows are listened to without the combat log")
+equal(frame.registered.COMBAT_LOG_EVENT_UNFILTERED, nil, "the combat log is not registered")
 frame.onEvent(frame, "PLAYER_TARGET_CHANGED")
 -- In the client every change to the window comes with a loot event, which
 -- ends the shared read of the window.

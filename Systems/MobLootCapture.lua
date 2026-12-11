@@ -98,40 +98,6 @@ local function rememberUnit(unit)
     rememberNpcName(npcId, name)
 end
 
--- A creature named by the combat log as it died. The log reads the GUID and
--- the name together, so a kill the player never targeted, moused over or saw
--- a nameplate for (party kills, AoE, auto-loot) still names its corpse. The
--- log has no classification; a unit seen later adds it.
-local DEATH_SUBEVENTS = { UNIT_DIED = true, PARTY_KILL = true }
-
-local function rememberCombatLogCreature(guid, name)
-    if type(guid) ~= "string" or type(name) ~= "string" or name == "" then return end
-    if type(Globals.issecretvalue) == "function" and (Globals.issecretvalue(guid) or Globals.issecretvalue(name)) then return end
-    local _, _, npcId = GW.GatheringTelemetry.SourceIdentity(guid)
-    if not npcId then return end
-    local now = elapsed()
-    local known = creatures[guid]
-    if known and known.name then
-        known.seenAt = now
-        return
-    end
-    if not known then
-        if creatureCount >= MAX_CREATURES then pruneCreatures(now) end
-        creatureCount = creatureCount + 1
-    end
-    creatures[guid] = { name = name, npcId = npcId, seenAt = now }
-    rememberNpcName(npcId, name)
-end
-
-local function noteCombatLogEvent()
-    local info = Globals.CombatLogGetCurrentEventInfo
-    if type(info) ~= "function" then return end
-    local ok, _, subevent, _, _, _, _, _, destGUID, destName = pcall(info)
-    if ok and DEATH_SUBEVENTS[subevent] then
-        rememberCombatLogCreature(destGUID, destName)
-    end
-end
-
 -- What is known about a corpse's creature: { name, nameSource, classification }.
 -- nameSource "unit" is this very creature; "npc" another of the same NPC ID.
 local function identityOf(guid, npcId)
@@ -487,16 +453,17 @@ function GW.MobLootCapture:Initialize()
     if self.eventFrame or type(Globals.CreateFrame) ~= "function" then return end
     local frame = Globals.CreateFrame("Frame")
     -- Nameplates, focus and boss frames name creatures the player never
-    -- targets or mouses over. Events the client lacks are skipped.
-    -- The combat log names creatures killed by anyone nearby without any
-    -- of those (see rememberCombatLogCreature).
+    -- targets or mouses over; the target and mouseover are read again when
+    -- the loot window opens. Events the client lacks are skipped. The
+    -- combat log is not registered: addons cannot read it on Forever, and
+    -- registering it may be refused. A corpse no unit ever showed is named
+    -- from another creature of its NPC ID ("npc") or left unnamed.
     for _, event in ipairs({ "PLAYER_TARGET_CHANGED", "UPDATE_MOUSEOVER_UNIT", "PLAYER_FOCUS_CHANGED", "NAME_PLATE_UNIT_ADDED",
-        "INSTANCE_ENCOUNTER_ENGAGE_UNIT", "LOOT_READY", "LOOT_OPENED", "COMBAT_LOG_EVENT_UNFILTERED" }) do
+        "INSTANCE_ENCOUNTER_ENGAGE_UNIT", "LOOT_READY", "LOOT_OPENED" }) do
         pcall(frame.RegisterEvent, frame, event)
     end
     frame:SetScript("OnEvent", function(_, event, unit)
-        if event == "COMBAT_LOG_EVENT_UNFILTERED" then noteCombatLogEvent()
-        elseif event == "PLAYER_TARGET_CHANGED" then rememberUnit("target")
+        if event == "PLAYER_TARGET_CHANGED" then rememberUnit("target")
         elseif event == "UPDATE_MOUSEOVER_UNIT" then rememberUnit("mouseover")
         elseif event == "PLAYER_FOCUS_CHANGED" then rememberUnit("focus")
         elseif event == "NAME_PLATE_UNIT_ADDED" then rememberUnit(unit)
