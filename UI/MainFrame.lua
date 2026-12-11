@@ -499,7 +499,7 @@ local BOE_CHOICES = { { 50000, "5g" }, { 100000, "10g" }, { 250000, "25g" }, { 5
 
 Views.settings = {
     build = function(view)
-        local top = pageHeader(view, "Settings", "None of these settings stop data collection.")
+        local top = pageHeader(view, "Settings", "Only the combat log setting changes what is recorded.")
         local columnWidth = (CONTENT_WIDTH - 28) / 2
         local tracker = hud()
         view.controls = {}
@@ -534,6 +534,16 @@ Views.settings = {
         local explain = paragraph(view, "small", "textMuted", columnWidth)
         explain:SetPoint("TOPLEFT", dot, "BOTTOMLEFT", 0, -10)
         explain:SetText("Hiding the HUD or this window never pauses recording, so your guild's records stay complete.")
+        -- WoW's own combat log file, for the Bridge (Systems/CombatLogging.lua).
+        local logging = GW.CombatLogging
+        local combatLog = add(UI.Toggle(view, "Record combat logs for Combat Lab", nil,
+            function() return logging.IsEnabled() end,
+            function(value) logging.SetEnabled(value) end, columnWidth))
+        combatLog:SetPoint("TOPLEFT", explain, "BOTTOMLEFT", 0, -12)
+        view.combatLogToggle = combatLog
+        local combatNote = paragraph(view, "small", "textMuted", columnWidth)
+        combatNote:SetPoint("TOPLEFT", combatLog, "BOTTOMLEFT", 0, -4)
+        combatNote:SetText("Files stay on your computer; the Bridge uploads only summaries of your own character.")
 
         -- Right column: the dungeon HUD.
         local hudHeader = UI.SectionHeader(view, "Dungeon HUD")

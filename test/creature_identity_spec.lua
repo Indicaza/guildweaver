@@ -99,36 +99,33 @@ NAMES[vancleef] = "Edwin VanCleef"
 units.boss1 = vancleef; creatureIds.boss1 = 639; event("INSTANCE_ENCOUNTER_ENGAGE_UNIT")
 equal(Capture.CreatureIdentity(vancleef, 639).name, "Edwin VanCleef", "boss frame sighting")
 
--- A creature the player never targeted, moused over or saw a nameplate for
--- (a party member's kill, AoE, auto-loot) is named by the combat log as it
--- dies, so looting it needs no hover.
-local clog = {}
-_G.CombatLogGetCurrentEventInfo = function() return unpack(clog) end
-local function combatLog(subevent, guid, name)
-    clog = { now, subevent, false, "Player-1-0001", "Rook", 0x511, 0, guid, name, 0xa48, 0 }
-    event("COMBAT_LOG_EVENT_UNFILTERED")
-end
-equal(registered.COMBAT_LOG_EVENT_UNFILTERED, true, "combat log observed")
+-- No combat log on Forever: it is not registered at all (registering it may
+-- be refused), and nothing asks the client for combat log events.
+equal(registered.COMBAT_LOG_EVENT_UNFILTERED, nil, "combat log not registered")
+local asked = 0
+_G.CombatLogGetCurrentEventInfo = function() asked = asked + 1 end
+-- A kill the player never targeted, moused over or saw a nameplate for (a
+-- party member's kill, AoE) is named from another creature of its NPC ID
+-- when one was seen, and otherwise left unnamed.
 units = {}
-local unseen = guidOf(1727, "000020")
-combatLog("SWING_DAMAGE", unseen, "Defias Miner")
-equal(Capture.CreatureIdentity(unseen, 1727).name, nil, "damage alone does not name")
-combatLog("UNIT_DIED", unseen, "Defias Miner")
-local identity = Capture.CreatureIdentity(unseen, 1727)
-equal(identity.name, "Defias Miner", "named by its death in the combat log")
-equal(identity.nameSource, "unit", "the very creature")
-local partyKill = guidOf(1728, "000021")
-combatLog("PARTY_KILL", partyKill, "Defias Taskmaster")
-equal(Capture.CreatureIdentity(partyKill, 1728).name, "Defias Taskmaster", "party kill names the creature")
--- Players, pets and malformed entries are ignored.
-combatLog("UNIT_DIED", "Player-1-0002", "Someone")
-equal(Capture.CreatureIdentity("Player-1-0002").name, nil, "players ignored")
-combatLog("UNIT_DIED", guidOf(1730, "000022"), nil)
-equal(Capture.CreatureIdentity(guidOf(1730, "000022"), 1730).name, nil, "nameless entry ignored")
--- A unit sighting already known keeps its classification.
-units.target = smite; creatureIds.target = 646; event("PLAYER_TARGET_CHANGED")
-combatLog("UNIT_DIED", smite, "Mr. Smite")
-equal(Capture.CreatureIdentity(smite, 646).classification, "elite", "unit classification kept")
+local unseenMiner = guidOf(1727, "000020")
+NAMES[unseenMiner] = "Defias Miner"
+equal(loot(unseenMiner, 1), 1, "unseen kill still reported")
+equal(source(unseenMiner).name, nil, "unseen kill left unnamed")
+equal(source(unseenMiner).npcId, 1727, "attribution by NPC ID unchanged")
+local seenEvoker = guidOf(1729, "000021")
+equal(Capture.CreatureIdentity(seenEvoker, 1729).nameSource, "npc", "a kin creature names an unseen one, as such")
+-- The target when the loot window opens names its corpse.
+local taskmaster = guidOf(1728, "000022")
+NAMES[taskmaster] = "Defias Taskmaster"
+sourcePairs = { taskmaster, 1 }
+GW.GatheringTelemetry.InvalidateLoot()
+units.target = taskmaster; creatureIds.target = 1728
+event("LOOT_OPENED")
+equal(source(taskmaster).name, "Defias Taskmaster", "named from the target at loot time")
+equal(source(taskmaster).nameSource, "unit", "the very creature")
+units = {}
+equal(asked, 0, "the combat log is never read")
 
 -- The cache stays bounded and keeps the most recent sightings.
 Capture.ResetCreatureCache()

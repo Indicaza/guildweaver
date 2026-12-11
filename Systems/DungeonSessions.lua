@@ -5,7 +5,8 @@ local _, GW = ...
 -- from the graveyard continues it instead of starting another.
 --
 -- Everything here is event driven and O(1) per event. Nothing reads the
--- combat log (addons cannot on Forever), nothing scans or parses tooltips,
+-- combat log (addons cannot on Forever; CombatLogging only switches WoW's
+-- own log file on, for the Bridge), nothing scans or parses tooltips,
 -- and the run is only written to the telemetry queue when it ends or when
 -- the game is about to save (PLAYER_LOGOUT, which also fires on /reload).
 -- The website cannot see a run before WoW writes SavedVariables anyway.
@@ -1896,8 +1897,8 @@ function Sessions:Initialize()
         return
     end
     local frame = Globals.CreateFrame("Frame")
-    -- No combat log events: addons cannot read them on Forever, and they
-    -- fire far too often. Encounter events are registered when the client
+    -- No combat log events: addons cannot read them on Forever (registering
+    -- them may be refused), and they would fire far too often. Encounter events are registered when the client
     -- has them; without them bosses come from manual splits.
     for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS", "PLAYER_LOGOUT",
         "PLAYER_XP_UPDATE", "PLAYER_LEVEL_UP", "PLAYER_MONEY", "PLAYER_DEAD", "GROUP_ROSTER_UPDATE", "PLAYER_REGEN_DISABLED" }) do
